@@ -24,8 +24,4 @@ The installer is written to `src-tauri/target/release/bundle/nsis`.
 
 `hub/CloverBridge.lua` sends FPS and heartbeats to Clo from an executor. Using an executor breaks Roblox's rules and can get accounts banned.
 
-## Credits
-
-Some performance ideas come from [RoALT](https://github.com/inspectsoftware/RoALT) (MIT).
-
 Not affiliated with Roblox.
