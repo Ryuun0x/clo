@@ -29,15 +29,18 @@ export type Account = {
   isMain: boolean;
   alias: string;
   overrides: Overrides;
+  email: EmailState | null;
+  twoStep: boolean | null;
 };
 
+export type EmailState = "none" | "unverified" | "verified";
 export type CheckSummary = { valid: number; invalid: number; failed: number };
 
 export const accounts = $state<Account[]>([]);
 export const status = $state({ checking: false });
 export const prefs = $state({ keepMainOut: true });
 
-export const labelOf = (a: Account) => a.alias || a.name;
+export const labelOf = (a: Account) => (a.alias ? `${a.name} (${a.alias})` : a.name);
 export const labelOfUser = (userId: number) => {
   const a = accounts.find((x) => x.userId === userId);
   return a ? labelOf(a) : String(userId);
@@ -133,7 +136,18 @@ export async function moveAccount(id: number, before: number | null) {
 
 export const setMain = (id: number | null) => invoke("accounts_set_main", { id });
 export const browseAs = (id: number) => invoke("accounts_browse", { id });
-export const copyCookie = (id: number) => invoke<number>("accounts_copy_cookie", { id });
+export const copyCookies = (ids: number[]) => invoke<number>("accounts_copy_cookies", { ids });
+export type Agreement = { id: string; agreementType: string; displayUrl: string; agreementBodyText: string };
+export const agreementsOf = (id: number) => invoke<Agreement[]>("accounts_agreements", { id });
+export const agree = (id: number, shown: string[]) => invoke("accounts_agree", { id, shown });
+export const openAgreement = (url: string) => invoke("agreement_open", { url });
+export type Outcome = "sent" | "verified" | "on" | "friends" | "wrongPassword" | "needsCheck" | "out" | "stop" | "failed";
+export const emailOf = (id: number) => invoke<{ address: string | null; email: EmailState; twoStep: boolean | null; needsPassword: boolean }>("accounts_email", { id });
+export const addEmail = (id: number, email: string, password: string) => invoke<{ outcome: Outcome; text: string }>("accounts_add_email", { id, email, password });
+export const turnOnTwoStep = (id: number, password: string) => invoke<{ outcome: Outcome; text: string }>("accounts_two_step", { id, password });
+export const friendsOf = (id: number, others: number[]) => invoke<number[]>("accounts_friends", { id, others });
+export const befriend = (from: number, to: number) => invoke<{ outcome: Outcome; text: string; who: number }>("accounts_befriend", { from, to });
+export const safetyOf = (a: Account) => [a.email && { none: "No email", unverified: "Email not verified", verified: "Email verified" }[a.email], a.twoStep && "2-step on"].filter(Boolean).join(", ");
 export const setFullQuality = (ids: number[], on: boolean) => invoke<number>("accounts_set_full_quality", { ids, on });
 
 export const removeAccounts = (ids: number[]) => invoke<number>("accounts_remove", { ids });

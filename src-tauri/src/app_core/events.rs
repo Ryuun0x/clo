@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use serde::Serialize;
 use tokio::sync::broadcast;
+
+use super::Report;
 
 const CAPACITY: usize = 1024;
 
@@ -112,6 +116,13 @@ pub enum Event {
     HubResumed {
         user_id: i64,
     },
+    FriendRequested {
+        from: i64,
+        to: i64,
+    },
+    AccountSecured {
+        id: i64,
+    },
     AccountAliased {
         id: i64,
     },
@@ -124,12 +135,24 @@ pub enum Event {
     SettingsChanged {
         area: String,
     },
+    AccountWarming {
+        id: i64,
+        step: &'static str,
+        item_id: Option<i64>,
+        item: Option<String>,
+        wait: Option<u64>,
+    },
     AccountWarmed {
-        user_id: i64,
-        name: String,
-        ok: bool,
+        id: i64,
+        worn: usize,
+        got_free: usize,
+        gifts: usize,
+        error: Option<String>,
     },
     WindowMoved {
+        pid: u32,
+    },
+    WindowMinimized {
         pid: u32,
     },
     ForegroundChanged {
@@ -140,6 +163,12 @@ pub enum Event {
         touched: bool,
     },
     PanicPressed,
+    SyncPressed,
+    ClickRepeated {
+        done: usize,
+        total: usize,
+        other_size: usize,
+    },
     ClientMemoryHigh {
         user_id: i64,
         pid: u32,
@@ -148,6 +177,12 @@ pub enum Event {
         user_id: i64,
         fps: f32,
         low: f32,
+    },
+    AccountReported {
+        user_id: i64,
+        place_id: Option<i64>,
+        #[serde(skip)]
+        report: Arc<Report>,
     },
 }
 
@@ -187,6 +222,9 @@ impl Event {
             Event::ForegroundChanged { .. }
                 | Event::ClientFrames { .. }
                 | Event::WindowMoved { .. }
+                | Event::WindowMinimized { .. }
+                | Event::ClickRepeated { .. }
+                | Event::AccountReported { .. }
         )
     }
 
@@ -214,17 +252,24 @@ impl Event {
             Event::HubLost { .. } => "hubLost",
             Event::ClientStalled { .. } => "clientStalled",
             Event::HubResumed { .. } => "hubResumed",
+            Event::FriendRequested { .. } => "friendRequested",
+            Event::AccountSecured { .. } => "accountSecured",
             Event::AccountAliased { .. } => "accountAliased",
             Event::AccountsArranged { .. } => "accountsArranged",
             Event::ClientLeft { .. } => "clientLeft",
             Event::AccountsQualitySet { .. } => "accountsQualitySet",
             Event::SettingsChanged { .. } => "settingsChanged",
+            Event::AccountWarming { .. } => "accountWarming",
             Event::AccountWarmed { .. } => "accountWarmed",
             Event::ForegroundChanged { .. } => "foregroundChanged",
             Event::WindowMoved { .. } => "windowMoved",
+            Event::WindowMinimized { .. } => "windowMinimized",
             Event::PanicPressed => "panicPressed",
+            Event::SyncPressed => "syncPressed",
+            Event::ClickRepeated { .. } => "clickRepeated",
             Event::ClientMemoryHigh { .. } => "clientMemoryHigh",
             Event::ClientFrames { .. } => "clientFrames",
+            Event::AccountReported { .. } => "accountReported",
         }
     }
 }

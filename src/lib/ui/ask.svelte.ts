@@ -1,4 +1,4 @@
-export type Question = { title: string; text?: string; names?: string[]; yes: string };
+export type Question = { title: string; text?: string; names?: string[]; links?: { label: string; open: () => void }[]; yes: string };
 
 export const asking = $state({ open: false, question: null as Question | null });
 

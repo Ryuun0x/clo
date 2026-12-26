@@ -5,7 +5,7 @@
   import Num from "../Num.svelte";
   import Toggle from "../Toggle.svelte";
   import { settings } from "../store.svelte";
-  import { arrangeWindows } from "../../launcher/store.svelte";
+  import { arrangeWindows, showWindows } from "../../launcher/store.svelte";
   import { segPill } from "../../../ui/segPill";
 
   type Area = { x: number; y: number; width: number; height: number };
@@ -73,11 +73,6 @@
     }
   }
 
-  async function show(on: boolean) {
-    const n = await invoke<number>("windows_show", { show: on });
-    return n ? `${on ? "Restored" : "Minimized"} ${n} Roblox window${n === 1 ? "" : "s"}.` : "No Roblox windows to change.";
-  }
-
   const map = $derived.by(() => {
     if (!monitors.length) return { boxes: [], ratio: 1 };
     const left = Math.min(...monitors.map((m) => m.bounds.x));
@@ -109,8 +104,8 @@
   <div class="card">
     <div class="tools">
       <button class="btn-light" disabled={busy} onclick={() => act(arrangeWindows)}><LayoutGrid size={14} /> Arrange windows</button>
-      <button class="btn-ghost" disabled={busy} onclick={() => act(() => show(false))}><Minimize2 size={14} /> Minimize all</button>
-      <button class="btn-ghost" disabled={busy} onclick={() => act(() => show(true))}><Maximize2 size={14} /> Restore all</button>
+      <button class="btn-ghost" disabled={busy} onclick={() => act(() => showWindows(false))}><Minimize2 size={14} /> Minimize all</button>
+      <button class="btn-ghost" disabled={busy} onclick={() => act(() => showWindows(true))}><Maximize2 size={14} /> Restore all</button>
     </div>
 
     <h3>Layout</h3>
@@ -149,7 +144,7 @@
     </div>
 
     <h3>On each window</h3>
-    <Row title="Show names" text="Puts the alias, or the username, in the corner of each Roblox window.">
+    <Row title="Show names" text="Puts the username, and the alias in brackets, in the corner of each Roblox window.">
       <Toggle label="Show names" checked={tiling.showNames} onchange={(on) => save({ showNames: on })} />
     </Row>
     <Row title="Tiny button" text="Adds a button to each open window. Click it to switch between tiny and big.">

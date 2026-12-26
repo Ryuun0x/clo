@@ -1,14 +1,22 @@
+mod agreements;
 mod browse;
 mod cookie;
+mod email;
+mod friends;
 pub mod overrides;
+mod presence;
 mod ram;
 pub mod repo;
 mod sign_in;
 
+pub use agreements::*;
+pub use email::*;
+pub use friends::*;
 pub use overrides::Overrides;
+pub use presence::*;
 pub use repo::{
-    ACCOUNTS_ALIAS_V1, ACCOUNTS_ORDER_V1, ACCOUNTS_PROXY_V1, ACCOUNTS_QUALITY_V1, ACCOUNTS_V1,
-    Account, Stored,
+    ACCOUNTS_ALIAS_V1, ACCOUNTS_EMAIL_V1, ACCOUNTS_ORDER_V1, ACCOUNTS_PROXY_V1,
+    ACCOUNTS_QUALITY_V1, ACCOUNTS_V1, Account, Stored,
 };
 
 const MAIN: &str = "main";
@@ -111,13 +119,25 @@ pub async fn accounts_browse(app: AppHandle, core: State<'_, Core>, id: i64) -> 
 }
 
 #[tauri::command]
-pub async fn accounts_copy_cookie(core: State<'_, Core>, id: i64) -> CmdResult<u32> {
-    let stored = repo::cookies(&core.store, Some(&[id]))
-        .map_err(text)?
-        .pop()
-        .ok_or("That account was removed")?;
-    let cookie = unprotect(&stored.blob).map_err(text)?;
-    let sequence = crate::modules::desktop::set_text(cookie.expose()).map_err(text)?;
+pub async fn accounts_copy_cookies(core: State<'_, Core>, ids: Vec<i64>) -> CmdResult<u32> {
+    let mut picked = Vec::new();
+    for stored in repo::cookies(&core.store, Some(&ids)).map_err(text)? {
+        let cookie = unprotect(&stored.blob).map_err(|e| format!("{}: {e}", stored.name))?;
+        picked.push((stored.name, cookie));
+    }
+    if picked.is_empty() {
+        return Err("Those accounts were removed".into());
+    }
+    let count = picked.len();
+    let list = cookie::list(&picked);
+    drop(picked);
+    let sequence = crate::modules::desktop::set_text(list.expose()).map_err(text)?;
+    drop(list);
+    core.bus.log(
+        MODULE,
+        Level::Info,
+        format!("copied the sign-ins of {count} accounts"),
+    );
     let secs = security(&core).clear_clipboard_secs;
     tokio::time::sleep(std::time::Duration::from_secs(secs.into())).await;
     crate::modules::desktop::clear_if_unchanged(sequence).map_err(text)?;
@@ -261,16 +281,28 @@ async fn add_cookie(core: &Core, pasted: Secret, group: Option<String>) -> CmdRe
     Ok(user.name)
 }
 
+pub fn lost(error: &WebError) -> Option<CookieState> {
+    match error {
+        WebError::Unauthorized => Some(CookieState::Invalid),
+        WebError::Moderated => Some(CookieState::Banned),
+        _ => None,
+    }
+}
+
 pub fn mark_signed_out(core: &Core, account: &Stored) {
+    mark_lost(core, account, CookieState::Invalid);
+}
+
+pub fn mark_lost(core: &Core, account: &Stored, state: CookieState) {
     let check = repo::Check {
-        state: Some(CookieState::Invalid),
+        state: Some(state),
         ..repo::Check::default()
     };
     if repo::record_check(&core.store, account.id, &check).is_ok() {
         core.bus.publish(Event::AccountChecked {
             user_id: account.user_id,
             name: account.name.clone(),
-            state: CookieState::Invalid,
+            state,
         });
     }
 }
@@ -426,17 +458,22 @@ async fn check_one(core: &Core, s: &repo::Stored) -> Result<repo::Check, String>
         .map_err(|e| format!("the saved cookie can't be decrypted on this Windows login ({e})"))?;
     let user = match web.authenticated(&cookie).await {
         Ok(user) => user,
-        Err(WebError::Unauthorized) => {
-            return Ok(repo::Check {
-                state: Some(CookieState::Invalid),
-                ..repo::Check::default()
-            });
+        Err(e) => {
+            return match lost(&e) {
+                Some(state) => Ok(repo::Check {
+                    state: Some(state),
+                    ..repo::Check::default()
+                }),
+                None => Err(e.to_string()),
+            };
         }
-        Err(e) => return Err(e.to_string()),
     };
 
-    let (robux, premium) =
-        futures_util::join!(web.robux(&cookie, user.id), web.premium(&cookie, user.id));
+    let (robux, premium, (email, two_step)) = futures_util::join!(
+        web.robux(&cookie, user.id),
+        web.premium(&cookie, user.id),
+        email::safety(web, &cookie, user.id)
+    );
     let robux = robux
         .inspect_err(|e| bus.log(MODULE, Level::Warn, format!("{}: Robux: {e}", user.name)))
         .ok();
@@ -450,5 +487,7 @@ async fn check_one(core: &Core, s: &repo::Stored) -> Result<repo::Check, String>
         display_name: Some(user.display_name),
         robux,
         premium,
+        email,
+        two_step,
     })
 }

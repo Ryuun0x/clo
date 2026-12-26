@@ -1,15 +1,29 @@
+<script module lang="ts">
+  import type { CookieState } from "./store.svelte";
+
+  let query = $state("");
+  let filter = $state<CookieState | "all" | "open">("all");
+  let group = $state("All");
+  let selected = $state(new Set<number>());
+</script>
+
 <script lang="ts">
   import { ask } from "../../ui/ask.svelte";
   import PrivacyButton from "../../ui/PrivacyButton.svelte";
-  import { Users, RotateCw, UserPlus, Search, CheckCheck, X, GripVertical, Pencil, CircleDollarSign, Rocket, Trash2, Square, Copy, Globe, SlidersHorizontal } from "@lucide/svelte";
-  import { accounts, stats, status, checkAccounts, removeAccounts, type CookieState, setFullQuality, setMain, copyCookie, browseAs, launchable, labelOf, overrideCount, setGroup, moveAccount } from "./store.svelte";
+  import { Users, RotateCw, UserPlus, Search, CheckCheck, X, GripVertical, Pencil, CircleDollarSign, Rocket, Trash2, Square, Copy, Globe, SlidersHorizontal, ShieldCheck, UserCheck, FileText } from "@lucide/svelte";
+  import { accounts, stats, status, checkAccounts, removeAccounts, type Account, setFullQuality, setMain, copyCookies, agreementsOf, agree, openAgreement, type Agreement, browseAs, launchable, labelOf, overrideCount, setGroup, moveAccount, safetyOf } from "./store.svelte";
+  import { colorBy, markOf, marks } from "./marks.svelte";
   import AddAccount from "./AddAccount.svelte";
+  import { secure } from "./secureRun.svelte";
+  import { friends } from "./friendRun.svelte";
   import AccountPanel from "./AccountPanel.svelte";
-  import { history, lastOnline } from "./history.svelte";
+  import { elsewhere, isOnline, lastOnline } from "./history.svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { segPill } from "../../ui/segPill";
   import { proxies, proxyLabel, setAccountProxy } from "../proxies/store.svelte";
+
+  let agreeing = $state(false);
 
   async function assignQuality(e: Event & { currentTarget: HTMLSelectElement }) {
     const value = e.currentTarget.value;
@@ -40,14 +54,81 @@
     }
   }
 
-  async function copySelected() {
-    const a = accounts.find((x) => x.id === [...selected][0]);
-    if (!a) return;
+  async function copyAccounts(picked: Account[]) {
+    const what = picked.length === 1 ? `${labelOf(picked[0])}'s cookie` : `${picked.length} cookies`;
+    if (picked.length > 1) {
+      const sure = await ask({
+        title: `Copy ${what}?`,
+        text: "Anyone who gets this list can sign in to these accounts. Paste it only into a manager you trust, such as RoALT (Add account, Add many at once).",
+        names: picked.map(labelOf),
+        yes: "Copy",
+      });
+      if (!sure) return;
+    }
+    const copied = `Copied ${what}. Paste now, the clipboard clears shortly.`;
     try {
-      const secs = await copyCookie(a.id);
-      notice = `Copied ${labelOf(a)}'s cookie. The clipboard clears in ${secs} s.`;
+      notice = copied;
+      await copyCookies(picked.map((a) => a.id));
+      if (notice === copied) notice = "The clipboard was cleared";
     } catch (err) {
       notice = String(err);
+    }
+  }
+
+  async function checkAgreements() {
+    const picked = [...chosen];
+    const waiting: { account: Account; list: Agreement[] }[] = [];
+    let failed = 0;
+    let problem = "";
+    const step = async (a: Account, work: () => Promise<void>) => {
+      try {
+        await work();
+        return true;
+      } catch (err) {
+        failed++;
+        problem = `${labelOf(a)}: ${err}`;
+        return !problem.includes("rate limiting");
+      }
+    };
+    agreeing = true;
+    try {
+      for (const [i, a] of picked.entries()) {
+        notice = `Checking agreements, ${i + 1} of ${picked.length}`;
+        const on = await step(a, async () => {
+          const list = await agreementsOf(a.id);
+          if (list.length) waiting.push({ account: a, list });
+        });
+        if (!on) break;
+      }
+      if (!waiting.length) {
+        notice = failed ? `${failed} couldn't be checked. ${problem}` : "No agreements waiting";
+        return;
+      }
+      const all = waiting.flatMap((w) => w.list);
+      const kinds = [...new Map(all.map((x) => [x.displayUrl, x])).values()];
+      const sure = await ask({
+        title: `${waiting.length} account${waiting.length === 1 ? "" : "s"} must agree to Roblox's update`,
+        text: [...new Set(all.map((x) => x.agreementBodyText).filter(Boolean))].join(" ") || "Roblox updated its agreements. Read them before you agree.",
+        links: kinds.map((x) => ({ label: x.agreementType.replace(/(?<=[a-z])(?=[A-Z])/g, " "), open: () => openAgreement(x.displayUrl).catch((err) => (notice = String(err))) })),
+        names: waiting.map((w) => labelOf(w.account)),
+        yes: "Agree",
+      });
+      if (!sure) {
+        notice = "Nothing was agreed to";
+        return;
+      }
+      let agreed = 0;
+      for (const [i, w] of waiting.entries()) {
+        notice = `Sending your answer, ${i + 1} of ${waiting.length}`;
+        const on = await step(w.account, async () => {
+          await agree(w.account.id, w.list.map((x) => x.id));
+          agreed++;
+        });
+        if (!on) break;
+      }
+      notice = `Agreed on ${agreed} account${agreed === 1 ? "" : "s"}${problem ? `. ${problem}` : ""}`;
+    } finally {
+      agreeing = false;
     }
   }
 
@@ -70,8 +151,9 @@
   import { hubOf } from "../bridge/store.svelte";
   import { relauncher, setAutoRejoin, rejoinLabel, retrying } from "../relauncher/store.svelte";
 
-  const filters: { key: CookieState | "all"; label: string }[] = [
+  const filters: { key: CookieState | "all" | "open"; label: string }[] = [
     { key: "all", label: "All" },
+    { key: "open", label: "Open" },
     { key: "valid", label: "Valid" },
     { key: "invalid", label: "Invalid" },
     { key: "banned", label: "Banned" },
@@ -80,11 +162,13 @@
   const opened = $derived(accounts.find((a) => a.id === Number(page.url.searchParams.get("open"))));
   const open = (id?: number) => goto(id ? `/accounts?open=${id}` : "/accounts", { replace: true, reset: false });
 
-  let query = $state("");
-  let filter = $state<CookieState | "all">("all");
-  let group = $state("All");
-  let selected = $state(new Set<number>());
   let adding = $state(false);
+  const chosen = $derived(accounts.filter((a) => selected.has(a.id)));
+  const take = (page: { picked: number[]; running: unknown }, list: Account[], href: string) => {
+    if (!page.running) page.picked = list.map((a) => a.id);
+    goto(href);
+  };
+  const signedIn = $derived(chosen.filter((a) => a.cookie === "valid"));
   let notice = $state("");
 
   const s = $derived(stats(accounts));
@@ -94,7 +178,7 @@
   const shown = $derived(
     accounts.filter(
       (a) =>
-        (filter === "all" || a.cookie === filter) &&
+        (filter === "all" || (filter === "open" ? launcher.running.includes(a.id) : a.cookie === filter)) &&
         (inGroup === "All" || a.group === inGroup) &&
         `${a.alias} ${a.name} ${a.displayName}`.toLowerCase().includes(query.trim().toLowerCase()),
     ),
@@ -285,7 +369,10 @@
       <option value="notMain">Clear MAIN</option>
     </select>
     <button class="btn-ghost" disabled={selected.size !== 1} onclick={browseSelected} title="Opens Roblox already signed in as this account"><Globe size={13} /> Open in browser</button>
-    <button class="btn-ghost" disabled={selected.size !== 1} onclick={copySelected} title="Copies the cookie, then clears the clipboard"><Copy size={13} /> Copy cookie</button>
+    <button class="btn-ghost" disabled={selected.size === 0} onclick={() => copyAccounts([...chosen])} title="Copies the sign-ins for another manager, then clears the clipboard"><Copy size={13} /> {selected.size > 1 ? "Copy cookies" : "Copy cookie"}</button>
+    <button class="btn-ghost" disabled={selected.size === 0} onclick={() => take(secure, chosen, "/email")} title="Add your email and turn on 2-step"><ShieldCheck size={13} /> Email and 2-step</button>
+    <button class="btn-ghost" disabled={selected.size === 0 || agreeing} onclick={checkAgreements} title="Finds accounts that must agree to a Roblox update"><FileText size={13} /> Agreements</button>
+    <button class="btn-ghost" disabled={signedIn.length < 2} onclick={() => take(friends, signedIn, "/friends")} title="Selected accounts add and accept each other"><UserCheck size={13} /> Make friends</button>
     <select class="field proxy-pick" disabled={selected.size === 0} onchange={pickGroup} aria-label="Put selected accounts in a group">
       <option value="" hidden>Group...</option>
       <option value="new:">New group...</option>
@@ -317,7 +404,13 @@
   <div class="card">
     <div class="list-head">
       <h2 class="card-title">Accounts</h2>
-      <span class="head-right"><span class="label">{s.total} · {s.valid} valid</span><PrivacyButton /></span>
+      <div class="head-right"><span class="label">{s.total} · {s.valid} valid</span>
+        <span class="label">Color</span>
+        <div class="seg small" role="group" aria-label="Color accounts by" {@attach segPill}>
+          <button class={{ active: marks.by === "group" }} title="Same color: same group, alias or name" onclick={() => colorBy("group")}>Group</button>
+          <button class={{ active: marks.by === "server" }} title="Same color: same server" onclick={() => colorBy("server")}>Server</button>
+        </div>
+        <PrivacyButton /></div>
     </div>
     {#if shown.length === 0}
       <div class="empty">
@@ -328,7 +421,7 @@
     {:else}
       <ul class={["stagger", { dragging: drag }]} bind:this={list}>
         {#each shown as a, i (a.id)}
-          <li class={{ picked: selected.has(a.id), held: drag?.id === a.id }} style="--i: {i}" style:transform={shift(i)}>
+          <li class={{ picked: selected.has(a.id), held: drag?.id === a.id }} style="--i: {i}" style:--mark={markOf(a)} style:transform={shift(i)}>
             <button
               class="grip"
               aria-label={`Move ${labelOf(a)}, use the up and down arrow keys`}
@@ -345,8 +438,8 @@
               <div class="avatar"></div>
             {/if}
             <label class="who" for="pick-{a.id}">
-              <strong><span class="secret">{labelOf(a)}</span>{#if a.isMain}<em class="main">MAIN</em>{/if}</strong>
-              <span><span class={{ online: history.last[a.userId]?.online }}>{lastOnline(a.userId)}</span> · <span class="secret">{a.alias ? `@${a.name}` : a.displayName}</span>{a.premium ? " · Premium" : ""}{a.proxyId ? ` · via ${proxyLabel(a.proxyId) ?? "proxy"}` : ""}{a.fullQuality && !a.isMain ? " · Full quality" : ""}</span>
+              <strong><span class="secret">{a.name}{#if a.alias}{" "}<small>({a.alias})</small>{/if}</span>{#if a.isMain}<em class="main">MAIN</em>{/if}</strong>
+              <span><span class={{ online: isOnline(a.userId) }}>{lastOnline(a.userId)}</span> · <span class="secret">{a.displayName}</span>{safetyOf(a) ? ` · ${safetyOf(a)}` : ""}{a.premium ? " · Premium" : ""}{a.proxyId ? ` · via ${proxyLabel(a.proxyId) ?? "proxy"}` : ""}{a.fullQuality && !a.isMain ? " · Full quality" : ""}</span>
             </label>
             {#if launcher.waiting.includes(a.id) && !launcher.running.includes(a.id)}
               <span class="ingame wait pop">Next in line</span>
@@ -361,9 +454,12 @@
               {#if hubOf(a.userId)?.fps}
                 <span class="fps" title="FPS and 1% low, from CloverBridge">{Math.round(hubOf(a.userId)!.fps!)} <small>/ {Math.round(hubOf(a.userId)!.low ?? 0)}</small></span>
               {/if}
+            {:else if elsewhere(a.userId)?.inGame}
+              <span class="ingame away pop" title="Opened outside Clo, such as on a cloud phone">In game elsewhere</span>
             {/if}
             <span class="robux"><CircleDollarSign size={12} /> {a.robux.toLocaleString()}</span>
             <span class="state {a.cookie}"><i></i>{a.cookie[0].toUpperCase() + a.cookie.slice(1)}</span>
+            <button class="btn-ghost icon tune" aria-label={`Copy ${labelOf(a)}'s cookie`} title="Copy this account's cookie" onclick={() => copyAccounts([a])}><Copy size={14} /></button>
             <button class={["btn-ghost icon tune", { on: overrideCount(a) }]} aria-label={`Open ${labelOf(a)}`} title={overrideCount(a) ? `${overrideCount(a)} own settings` : "Alias, last online and own settings"} onclick={() => open(a.id)}><SlidersHorizontal size={14} /></button>
           </li>
         {/each}
@@ -545,8 +641,9 @@
     height: 54px;
     padding: 0 8px 0 14px;
     border-radius: var(--radius-sm);
-    background: var(--card-inner);
+    background: color-mix(in srgb, var(--mark, transparent) 8%, var(--card-inner));
     border: 1px solid var(--line);
+    box-shadow: inset 3px 0 0 var(--mark, transparent);
     transition:
       background-color 150ms ease,
       border-color 150ms ease;
@@ -650,9 +747,21 @@
     color: var(--faint);
   }
 
+  .who > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .who strong span {
     font-size: 13px;
     color: var(--text);
+  }
+
+  .who strong small {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
   }
 
   .who .online {
@@ -681,6 +790,11 @@
     height: 30px;
     padding: 0 8px;
     font-size: 12px;
+  }
+
+  .ingame.away {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .ingame.wait {

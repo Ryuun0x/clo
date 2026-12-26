@@ -3,9 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { games } from "../launcher/games.svelte";
 
 export type LastOnline = { userId: number; at: number; online: boolean };
+export type Seen = { userId: number; at: number; online: boolean; inGame: boolean; jobId: string | null };
 export type Session = { id: number; placeId: number | null; joinedAt: number; leftAt: number | null; ended: string | null };
 
-export const history = $state({ last: {} as Record<number, LastOnline>, now: Date.now() / 1000, changes: 0 });
+export const history = $state({ last: {} as Record<number, LastOnline>, now: Date.now() / 1000, changes: 0, seen: {} as Record<number, Seen>, seenAt: 0 });
 
 async function load() {
   const all = await invoke<LastOnline[]>("history_last");
@@ -14,12 +15,34 @@ async function load() {
   history.changes++;
 }
 
+const JUST_LEFT = 180;
+const STALE = 360;
+let asking = false;
+
+async function look() {
+  if (asking || document.hidden || Date.now() / 1000 - history.seenAt < 100) return;
+  asking = true;
+  try {
+    const skip = Object.values(history.last).filter((l) => l.online).map((l) => l.userId);
+    const all = await invoke<Seen[]>("accounts_presence", { skip });
+    history.seen = Object.fromEntries(all.map((s) => [s.userId, s]));
+    history.now = history.seenAt = Date.now() / 1000;
+  } catch {
+  } finally {
+    asking = false;
+  }
+}
+
+export const onlineNow = async () => new Set((await invoke<Seen[]>("accounts_presence", { skip: [] })).filter((s) => s.online).map((s) => s.userId));
+
 let pending: ReturnType<typeof setTimeout> | undefined;
 
 export function watchHistory() {
-  load();
+  load().finally(look);
   const tick = () => {
-    if (!document.hidden) history.now = Date.now() / 1000;
+    if (document.hidden) return;
+    history.now = Date.now() / 1000;
+    look();
   };
   const clock = setInterval(tick, 60_000);
   document.addEventListener("visibilitychange", tick);
@@ -51,10 +74,19 @@ export function lasted(secs: number) {
   return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
-export function lastOnline(userId: number) {
+export function elsewhere(userId: number) {
+  const s = history.seen[userId];
   const l = history.last[userId];
-  if (!l) return "Not seen online yet";
-  return l.online ? "Online now" : `Last online ${ago(l.at, history.now)}`;
+  if (!s?.online || l?.online || history.now - history.seenAt > STALE) return;
+  return l && s.at - l.at < JUST_LEFT ? undefined : s;
+}
+
+export const isOnline = (userId: number) => !!history.last[userId]?.online || !!elsewhere(userId);
+
+export function lastOnline(userId: number) {
+  if (isOnline(userId)) return "Online now";
+  const at = Math.max(history.last[userId]?.at ?? 0, history.seen[userId]?.at ?? 0);
+  return at ? `Last online ${ago(at, history.now)}` : "Not seen online yet";
 }
 
 export const placeName = (placeId: number | null) =>

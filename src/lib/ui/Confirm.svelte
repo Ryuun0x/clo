@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { TriangleAlert } from "@lucide/svelte";
+  import { ExternalLink, FileText, TriangleAlert } from "@lucide/svelte";
   import { answer, asking } from "./ask.svelte";
 
   const SHOWN = 6;
@@ -15,12 +15,17 @@
 <dialog class="modal ask" bind:this={dialog} closedby="any" role="alertdialog" aria-labelledby="ask-title" aria-describedby="ask-text" onclose={() => asking.open && answer(false)}>
   {#if asking.question}
     <div class="top">
-      <span class="mark"><TriangleAlert size={18} /></span>
+      <span class={["mark", { calm: asking.question.links }]}>{#if asking.question.links}<FileText size={18} />{:else}<TriangleAlert size={18} />{/if}</span>
       <div>
         <h2 id="ask-title">{asking.question.title}</h2>
         <p id="ask-text">{asking.question.text ?? ""}</p>
       </div>
     </div>
+    {#if asking.question.links}
+      <div class="links">
+        {#each asking.question.links as link (link.label)}<button type="button" onclick={link.open}>{link.label} <ExternalLink size={12} /></button>{/each}
+      </div>
+    {/if}
     {#if names.length}
       <ul>
         {#each names.slice(0, SHOWN) as name, i (i)}<li class="secret">{name}</li>{/each}
@@ -29,7 +34,7 @@
     {/if}
     <div class="foot">
       <button type="button" class="btn-ghost" onclick={() => answer(false)}>Cancel</button>
-      <button type="button" class="btn-danger" onclick={() => answer(true)}>{asking.question.yes}</button>
+      <button type="button" class={asking.question.links ? "btn-light" : "btn-danger"} onclick={() => answer(true)}>{asking.question.yes}</button>
     </div>
   {/if}
 </dialog>
@@ -55,6 +60,34 @@
     border-radius: 10px;
     background: rgba(248, 113, 113, 0.1);
     color: var(--bad);
+  }
+
+  .mark.calm {
+    border-color: var(--accent-line);
+    background: none;
+    color: var(--accent);
+  }
+
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 12px 0 0 52px;
+  }
+
+  .links button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12.5px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
   }
 
   h2 {

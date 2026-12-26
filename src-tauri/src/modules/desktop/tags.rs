@@ -32,15 +32,16 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
         WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GW_HWNDPREV,
-            GWL_EXSTYLE, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindow, GetWindowLongPtrW,
-            GetWindowRect, HWND_TOP, IDC_HAND, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA,
-            LoadCursorW, MA_NOACTIVATE, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
-            PostThreadMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-            ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINEVENT_OUTOFCONTEXT, WM_APP,
-            WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW,
+            EVENT_SYSTEM_FOREGROUND, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GWLP_USERDATA,
+            GetClientRect, GetDesktopWindow, GetMessageW, GetTopWindow, GetWindow,
+            GetWindowLongPtrW, GetWindowRect, HWND_TOP, IDC_HAND, IsIconic, IsWindow,
+            IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MSG, OBJID_WINDOW,
+            PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE,
+            SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW,
+            SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINEVENT_OUTOFCONTEXT,
+            WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
+            WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
@@ -57,6 +58,8 @@ const PAD: i32 = 8;
 const ICON: i32 = 12;
 const CAPTION_BUTTONS: i32 = 146;
 const NARROW: i32 = 180;
+const RESTACK_MS: u32 = 40;
+const RESTACKS: u32 = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tags {
@@ -116,7 +119,9 @@ struct Pair {
 #[derive(Default)]
 struct State {
     tags: Tags,
-    front: Option<HWINEVENTHOOK>,
+    front: Option<[HWINEVENTHOOK; 2]>,
+    timer: usize,
+    restacks: u32,
     hooks: HashMap<u32, HWINEVENTHOOK>,
     pairs: HashMap<usize, Pair>,
 }
@@ -188,6 +193,15 @@ unsafe extern "system" fn on_event(
     _thread: u32,
     _time: u32,
 ) {
+    if hwnd == unsafe { GetDesktopWindow() } {
+        STATE.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                s.restacks = 0;
+                s.restack_soon();
+            }
+        });
+        return;
+    }
     if object != OBJID_WINDOW || hwnd.is_null() {
         return;
     }
@@ -205,6 +219,14 @@ unsafe extern "system" fn on_event(
         };
         if s.hooks.contains_key(&pid) && windows_of(pid).contains(&hwnd) {
             s.add(hwnd, pid);
+        }
+    });
+}
+
+unsafe extern "system" fn on_restack(_hwnd: HWND, _msg: u32, _id: usize, _time: u32) {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            s.restack();
         }
     });
 }
@@ -267,22 +289,32 @@ fn hide(hwnd: HWND) {
     }
 }
 
-fn put_above(tag: HWND, target: HWND, at: RECT) {
-    let above = unsafe { GetWindow(target, GW_HWNDPREV) };
-    let topmost = |h: HWND| {
-        !h.is_null() && unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0
-    };
-    let (after, keep) = if above == tag {
-        (ptr::null_mut(), SWP_NOZORDER)
+fn topmost(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+fn slot(target: HWND, own: [HWND; 2]) -> Option<HWND> {
+    let mut missing = own.iter().filter(|tag| !tag.is_null()).count();
+    let mut above = unsafe { GetWindow(target, GW_HWNDPREV) };
+    while !above.is_null() && own.contains(&above) {
+        missing -= 1;
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
+    }
+    if missing == 0 {
+        None
     } else if above.is_null() || (topmost(above) && !topmost(target)) {
-        (HWND_TOP, 0)
+        Some(HWND_TOP)
     } else {
-        (above, 0)
-    };
+        Some(above)
+    }
+}
+
+fn put(tag: HWND, after: Option<HWND>, at: RECT) {
+    let keep = if after.is_none() { SWP_NOZORDER } else { 0 };
     unsafe {
         SetWindowPos(
             tag,
-            after,
+            after.unwrap_or(ptr::null_mut()),
             at.left,
             at.top,
             at.right - at.left,
@@ -302,9 +334,14 @@ impl State {
         };
         self.tags = tags;
         if on && self.front.is_none() {
-            self.front = Some(hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0));
-        } else if !on && let Some(h) = self.front.take() {
-            unsafe { UnhookWinEvent(h) };
+            self.front = Some([
+                hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0),
+                hook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, 0),
+            ]);
+        } else if !on && let Some(hooks) = self.front.take() {
+            for h in hooks {
+                unsafe { UnhookWinEvent(h) };
+            }
         }
         self.hooks.retain(|pid, h| {
             let keep = wanted.contains(pid);
@@ -354,6 +391,38 @@ impl State {
         self.follow(target);
     }
 
+    fn restack_soon(&mut self) {
+        if self.timer == 0 && !self.pairs.is_empty() {
+            self.timer = unsafe { SetTimer(ptr::null_mut(), 0, RESTACK_MS, Some(on_restack)) };
+        }
+    }
+
+    fn restack(&mut self) {
+        unsafe { KillTimer(ptr::null_mut(), std::mem::take(&mut self.timer)) };
+        let mut below: Vec<usize> = Vec::new();
+        let mut passed: Vec<HWND> = Vec::new();
+        let mut next = unsafe { GetTopWindow(ptr::null_mut()) };
+        while !next.is_null() {
+            if let Some(pair) = self.pairs.get(&(next as usize)) {
+                let hidden = |tag: HWND| !tag.is_null() && !passed.contains(&tag);
+                if unsafe { IsIconic(next) } == 0 && (hidden(pair.name) || hidden(pair.button)) {
+                    below.push(next as usize);
+                }
+            } else {
+                passed.push(next);
+            }
+            next = unsafe { GetWindow(next, GW_HWNDNEXT) };
+        }
+        if below.is_empty() || self.restacks >= RESTACKS {
+            return;
+        }
+        self.restacks += 1;
+        for target in below {
+            self.follow(target as HWND);
+        }
+        self.restack_soon();
+    }
+
     fn drop_pair(&mut self, target: usize) {
         if let Some(pair) = self.pairs.remove(&target) {
             for hwnd in [pair.name, pair.button] {
@@ -389,6 +458,7 @@ impl State {
         }
         let dpi = unsafe { GetDpiForWindow(target) }.max(96) as i32;
         let px = |n: i32| n * dpi / 96;
+        let slot = slot(target, [pair.name, pair.button]);
         if !pair.name.is_null() {
             let (w, h) = text_size(pair.name, dpi);
             let (w, h) = (
@@ -396,9 +466,9 @@ impl State {
                 h + px(6),
             );
             let (x, y) = (origin.x + px(6), origin.y + client.bottom - px(6) - h);
-            put_above(
+            put(
                 pair.name,
-                target,
+                slot,
                 RECT {
                     left: x,
                     top: y,
@@ -437,9 +507,15 @@ impl State {
                 dark: has_dark_bar(target),
             },
         );
-        put_above(
+        put(
             pair.button,
-            target,
+            slot.map(|above| {
+                if pair.name.is_null() {
+                    above
+                } else {
+                    pair.name
+                }
+            }),
             RECT {
                 left: right - w,
                 top: y,
@@ -450,7 +526,7 @@ impl State {
     }
 }
 
-fn font(dpi: i32) -> HFONT {
+pub(super) fn font(dpi: i32) -> HFONT {
     let name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
     unsafe {
         CreateFontW(
@@ -728,6 +804,120 @@ mod tests {
                 all.push((last, !through, at));
             }
         }
+    }
+
+    fn hidden_behind(targets: &[HWND]) -> Vec<usize> {
+        let stack: Vec<HWND> = std::iter::successors(
+            Some(unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetTopWindow(ptr::null_mut())
+            }),
+            |h| {
+                Some(unsafe {
+                    GetWindow(*h, windows_sys::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT)
+                })
+            },
+        )
+        .take_while(|h| !h.is_null())
+        .collect();
+        let depth = |h: HWND| stack.iter().position(|x| *x == h).unwrap();
+        let shown = tags_shown();
+        targets
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| unsafe { IsIconic(**target) } == 0)
+            .filter(|(_, target)| {
+                let mut frame: RECT = unsafe { mem::zeroed() };
+                unsafe { GetWindowRect(**target, &mut frame) };
+                let own = shown.iter().filter(|(_, _, at)| {
+                    at.left >= frame.left
+                        && at.right <= frame.right
+                        && at.top >= frame.top
+                        && at.bottom <= frame.bottom
+                });
+                own.filter(|(tag, _, _)| depth(*tag) < depth(**target))
+                    .count()
+                    < 2
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "opens three windows for a few seconds"]
+    fn names_stay_above_their_windows_however_they_are_stacked() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_BOTTOM, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        let mut children: Vec<_> = (0..3)
+            .map(|i| {
+                let script = format!(
+                    "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = 'Clo tag test'; $f.StartPosition = 'Manual'; $f.SetBounds({}, 200, 420, 300); $f.ShowDialog()",
+                    100 + i * 430
+                );
+                std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-Command", &script])
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        for _ in 0..60 {
+            if children.iter().all(|c| !windows_of(c.id()).is_empty()) {
+                break;
+            }
+            wait(250);
+        }
+        wait(500);
+        let all: Vec<HWND> = children.iter().map(|c| windows_of(c.id())[0]).collect();
+        let tags = |suffix: &str| Tags {
+            names: true,
+            button: true,
+            tiny: (320, 240),
+            clients: children
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.id(), Some(format!("Player{i}{suffix}"))))
+                .collect(),
+        };
+        let mut found = Vec::new();
+        let mut look = |step: &str| {
+            wait(400);
+            found.push((step.to_string(), hidden_behind(&all)));
+        };
+        show(tags(""));
+        look("shown");
+        let stay = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        for round in 0..2 {
+            for h in &all {
+                unsafe { ShowWindow(*h, SW_SHOWMINNOACTIVE) };
+            }
+            wait(200);
+            for h in &all {
+                unsafe { ShowWindow(*h, SW_SHOWNOACTIVATE) };
+            }
+            look(&format!("restored {round}"));
+            for h in &all {
+                unsafe { SetWindowPos(*h, HWND_TOP, 0, 0, 0, 0, stay) };
+            }
+            look(&format!("raised {round}"));
+            unsafe { SetWindowPos(all[1], HWND_BOTTOM, 0, 0, 0, 0, stay) };
+            look(&format!("lowered {round}"));
+            unsafe { SetWindowPos(all[1], HWND_TOP, 0, 0, 0, 0, stay) };
+            look(&format!("raised again {round}"));
+            show(tags("x"));
+            look(&format!("renamed {round}"));
+            show(tags(""));
+            look(&format!("renamed back {round}"));
+        }
+        show(Tags::default());
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for (step, hidden) in &found {
+            println!("{step}: hidden {hidden:?}");
+        }
+        assert!(found.iter().all(|(_, hidden)| hidden.is_empty()));
     }
 
     #[test]

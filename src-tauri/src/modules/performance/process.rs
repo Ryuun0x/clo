@@ -8,7 +8,10 @@ use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE},
         System::{
-            ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            ProcessStatus::{
+                K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+                PROCESS_MEMORY_COUNTERS_EX2,
+            },
             SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::{
                 BELOW_NORMAL_PRIORITY_CLASS, GetProcessTimes, IDLE_PRIORITY_CLASS,
@@ -150,18 +153,41 @@ pub fn cpu_time_100ns(pid: u32) -> Option<u64> {
     })
 }
 
-pub fn working_set_mb(pid: u32) -> Option<u64> {
+#[derive(Debug, Clone, Copy)]
+pub struct Memory {
+    pub ram: u64,
+    pub own_ram: u64,
+    pub reserved: u64,
+}
+
+pub fn memory_of(pid: u32) -> Option<Memory> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return None;
     }
     let handle = Owned(handle);
-    let mut counters = PROCESS_MEMORY_COUNTERS {
-        cb: mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ..unsafe { mem::zeroed() }
+    let mut c: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { mem::zeroed() };
+    let read = |c: &mut PROCESS_MEMORY_COUNTERS_EX2, size: usize| {
+        c.cb = size as u32;
+        let counters = (c as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>();
+        unsafe { K32GetProcessMemoryInfo(handle.0, counters, size as u32) != 0 }
     };
-    (unsafe { K32GetProcessMemoryInfo(handle.0, &mut counters, counters.cb) } != 0)
-        .then_some(counters.WorkingSetSize as u64 / (1024 * 1024))
+    let ok = read(&mut c, mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>())
+        || read(&mut c, mem::size_of::<PROCESS_MEMORY_COUNTERS>());
+    let mb = |bytes: usize| bytes as u64 / (1024 * 1024);
+    ok.then(|| Memory {
+        ram: mb(c.WorkingSetSize),
+        own_ram: mb(if c.PrivateWorkingSetSize > 0 {
+            c.PrivateWorkingSetSize
+        } else {
+            c.WorkingSetSize
+        }),
+        reserved: mb(c.PagefileUsage),
+    })
+}
+
+pub fn working_set_mb(pid: u32) -> Option<u64> {
+    memory_of(pid).map(|m| m.ram)
 }
 
 pub fn set_affinity(pid: u32, mask: u64) -> io::Result<()> {
@@ -187,12 +213,25 @@ pub fn all_cores() -> u64 {
     }
 }
 
-pub fn memory_load() -> Option<u32> {
+fn memory() -> Option<MEMORYSTATUSEX> {
     let mut status = MEMORYSTATUSEX {
         dwLength: mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..unsafe { mem::zeroed() }
     };
-    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.dwMemoryLoad)
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status)
+}
+
+fn fullest(ram_pct: u32, total: u64, free: u64) -> u32 {
+    let used = total.saturating_sub(free) * 100 / total.max(1);
+    ram_pct.max(used as u32)
+}
+
+pub fn memory_load() -> Option<u32> {
+    memory().map(|m| fullest(m.dwMemoryLoad, m.ullTotalPageFile, m.ullAvailPageFile))
+}
+
+pub fn free_memory() -> Option<u64> {
+    memory().map(|m| m.ullAvailPageFile)
 }
 
 pub fn trim(pid: u32) -> io::Result<()> {
@@ -261,12 +300,13 @@ mod tests {
         set_affinity(child.id(), 1).unwrap();
         set_affinity(child.id(), all_cores()).unwrap();
         assert!(memory_load().is_some_and(|l| l <= 100));
+        assert_eq!(fullest(60, 77, 1), 98);
+        assert_eq!(fullest(60, 77, 70), 60);
         assert_eq!(
             unsafe { GetPriorityClass(child.as_raw_handle()) },
             IDLE_PRIORITY_CLASS
         );
 
-        trim(child.id()).unwrap();
         assert!(working_set_mb(child.id()).is_some());
         assert!(cpu_time_100ns(child.id()).is_some());
         give_way(child.id(), true).unwrap();
@@ -288,5 +328,28 @@ mod tests {
         );
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn trims_a_process_and_reads_its_memory() {
+        let mut child = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$b = New-Object byte[] 150MB; [Array]::Clear($b, 0, $b.Length); Start-Sleep 60; $b.Length",
+            ])
+            .spawn()
+            .unwrap();
+        let used = || working_set_mb(child.id()).unwrap_or(0);
+        let grew = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            used() > 170
+        });
+        let full = memory_of(child.id());
+        let trimmed = trim(child.id()).is_ok() && used() < 100;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(grew && trimmed);
+        assert!(full.is_some_and(|m| m.own_ram > 150 && m.own_ram <= m.ram && m.reserved > 150));
     }
 }

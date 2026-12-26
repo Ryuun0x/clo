@@ -34,7 +34,7 @@
   <Row title="Close clients after" text="Ends each client's run after this long, without relaunching it.">
     <Num label="Close clients after" unit="min" optional fallback={120} min={10} max={10080} value={r.closeAfterMin} onchange={(v) => saveRecovery({ closeAfterMin: v })} />
   </Row>
-  <Row title="Anti-AFK" text="Presses a key in each client so Roblox doesn't kick it after 20 idle minutes. Needs CloverBridge.">
+  <Row title="Anti-AFK" text="Presses a key in each client while you're away from the PC, so games don't see it as idle." more="Waits until the mouse and keyboard are still for 5 seconds, then gives the focus back. The Farm setup always does this, at least every 9 minutes.">
     <Num label="Anti-AFK every" unit="min" optional fallback={15} min={1} max={19} value={r.antiAfkMin} onchange={(v) => saveRecovery({ antiAfkMin: v })} />
   </Row>
   <Row title="Keep the PC awake" text="Stops Windows sleeping while clients run. The screen can still turn off.">

@@ -5,13 +5,15 @@ use std::{
 
 use reqwest::{
     Client, Proxy, StatusCode,
-    header::{CONTENT_TYPE, COOKIE, HeaderValue, ORIGIN, REFERER},
+    header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, ORIGIN, REFERER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Secret;
 
 const HEADSHOT_BATCH: usize = 100;
+const PICTURE_BATCH: usize = 50;
+const LIMIT_WAIT: u64 = 60;
 const AUTH: &str = "https://auth.roblox.com";
 const WWW: &str = "https://www.roblox.com";
 
@@ -19,8 +21,10 @@ const WWW: &str = "https://www.roblox.com";
 pub enum WebError {
     #[error("Roblox rejected the cookie (expired or logged out)")]
     Unauthorized,
+    #[error("Roblox has moderated this account. Open it in the browser to read why")]
+    Moderated,
     #[error("Roblox is rate limiting requests, try again in a minute")]
-    RateLimited,
+    RateLimited(u64),
     #[error("Roblox answered {0}")]
     Status(StatusCode),
     #[error("cookie contains characters that can't be sent")]
@@ -45,9 +49,32 @@ fn cookie_header(cookie: &Secret) -> Result<HeaderValue, WebError> {
 fn status_error(status: StatusCode) -> WebError {
     match status {
         StatusCode::UNAUTHORIZED => WebError::Unauthorized,
-        StatusCode::TOO_MANY_REQUESTS => WebError::RateLimited,
+        StatusCode::TOO_MANY_REQUESTS => WebError::RateLimited(LIMIT_WAIT),
         s => WebError::Status(s),
     }
+}
+
+fn said(message: String) -> WebError {
+    if message.to_lowercase().starts_with("user is moderated") {
+        return WebError::Moderated;
+    }
+    WebError::Said(message)
+}
+
+fn limit_wait(headers: &HeaderMap) -> u64 {
+    ["retry-after", "x-ratelimit-reset"]
+        .iter()
+        .filter_map(|name| {
+            headers
+                .get(*name)?
+                .to_str()
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .map_or(LIMIT_WAIT, |secs| secs.clamp(1, 600) + 1)
 }
 
 async fn read<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, WebError> {
@@ -63,10 +90,10 @@ async fn read<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, WebErro
     if status.is_success() {
         return Ok(resp.json().await?);
     }
-    if matches!(
-        status,
-        StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS
-    ) {
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(WebError::RateLimited(limit_wait(resp.headers())));
+    }
+    if status == StatusCode::UNAUTHORIZED {
         return Err(status_error(status));
     }
     match resp
@@ -75,7 +102,7 @@ async fn read<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, WebErro
         .ok()
         .and_then(|e| e.errors.into_iter().next())
     {
-        Some(m) if !m.message.is_empty() => Err(WebError::Said(m.message)),
+        Some(m) if !m.message.is_empty() => Err(said(m.message)),
         _ => Err(status_error(status)),
     }
 }
@@ -86,6 +113,30 @@ pub struct AuthUser {
     pub name: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Presence {
+    #[serde(rename = "userId")]
+    pub user_id: i64,
+    #[serde(rename = "userPresenceType")]
+    kind: u8,
+    #[serde(rename = "gameId", default)]
+    pub job_id: Option<String>,
+}
+
+impl Presence {
+    pub fn online(&self) -> bool {
+        (1..=3).contains(&self.kind)
+    }
+
+    pub fn in_game(&self) -> bool {
+        self.kind == 2
+    }
+
+    pub fn complete(&self) -> bool {
+        self.online() && (!self.in_game() || self.job_id.is_some())
+    }
 }
 
 #[derive(Clone)]
@@ -275,6 +326,24 @@ impl RobloxWeb {
             .ok_or_else(|| WebError::Said(format!("there is no player named {name}")))
     }
 
+    pub async fn presences(
+        &self,
+        cookie: &Secret,
+        user_ids: &[i64],
+    ) -> Result<Vec<Presence>, WebError> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(rename = "userPresences")]
+            presences: Vec<Presence>,
+        }
+        let body = serde_json::json!({ "userIds": user_ids });
+        let url = "https://presence.roblox.com/v1/presence/users";
+        Ok(self
+            .post::<Page, _>(url, Some(cookie), &body)
+            .await?
+            .presences)
+    }
+
     pub async fn server_of(
         &self,
         cookie: &Secret,
@@ -299,6 +368,72 @@ impl RobloxWeb {
             .into_iter()
             .next()
             .and_then(|p| Some((p.place_id?, p.game_id?))))
+    }
+
+    pub async fn pictures(
+        &self,
+        asset_ids: &[i64],
+        large: bool,
+    ) -> Result<HashMap<i64, Option<String>>, WebError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Thumb {
+            target_id: i64,
+            state: String,
+            image_url: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<Thumb>,
+        }
+
+        let size = if large { "700x700" } else { "150x150" };
+        let mut out = HashMap::new();
+        for chunk in asset_ids.chunks(PICTURE_BATCH) {
+            let ids: Vec<String> = chunk.iter().map(i64::to_string).collect();
+            let url = format!(
+                "https://thumbnails.roblox.com/v1/assets?assetIds={}&returnPolicy=PlaceHolder&size={size}&format=Webp",
+                ids.join(",")
+            );
+            let page: Page = self.get(&url, None).await?;
+            out.extend(
+                page.data
+                    .into_iter()
+                    .filter(|t| t.state != "Pending")
+                    .map(|t| {
+                        let shown = t.state == "Completed";
+                        let url = t
+                            .image_url
+                            .filter(|u| shown && !u.contains("/PrivateImage/"));
+                        (t.target_id, url)
+                    }),
+            );
+        }
+        Ok(out)
+    }
+
+    pub async fn bytes(&self, url: &str) -> Result<Vec<u8>, WebError> {
+        let answer = self.http.get(url).send().await?.error_for_status()?;
+        Ok(answer.bytes().await?.to_vec())
+    }
+
+    pub async fn figure(&self, user_id: i64) -> Result<Option<String>, WebError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Thumb {
+            state: String,
+            image_url: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            data: Vec<Thumb>,
+        }
+        let url = format!(
+            "https://thumbnails.roblox.com/v1/users/avatar?userIds={user_id}&size=352x352&format=Png&isCircular=false"
+        );
+        let page: Page = self.get(&url, None).await?;
+        let shown = page.data.into_iter().find(|t| t.state == "Completed");
+        Ok(shown.and_then(|t| t.image_url))
     }
 
     pub async fn headshots(&self, user_ids: &[i64]) -> Result<HashMap<i64, String>, WebError> {
@@ -338,11 +473,40 @@ mod tests {
     use tauri::async_runtime::block_on;
 
     #[test]
+    fn a_rate_limit_says_how_long_to_wait() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(limit_wait(&headers), 60);
+        headers.insert("x-ratelimit-reset", HeaderValue::from_static("13"));
+        assert_eq!(limit_wait(&headers), 14);
+        headers.insert("retry-after", HeaderValue::from_static("9999"));
+        assert_eq!(limit_wait(&headers), 601);
+    }
+
+    #[test]
+    fn a_moderated_account_is_told_apart() {
+        for text in ["User is moderated", "user is moderated."] {
+            assert!(matches!(said(text.into()), WebError::Moderated));
+        }
+        for text in ["Name is moderated", "Challenge is required"] {
+            assert!(matches!(said(text.into()), WebError::Said(_)));
+        }
+    }
+
+    #[test]
     #[ignore = "calls Roblox"]
     fn a_player_is_found_by_name() {
         let web = RobloxWeb::new().unwrap();
         assert_eq!(block_on(web.user_id("Roblox")).unwrap(), 1);
         assert!(block_on(web.user_id("a")).is_err());
+    }
+
+    #[test]
+    #[ignore = "calls Roblox"]
+    fn private_pictures_are_left_out() {
+        let web = RobloxWeb::new().unwrap();
+        let found = block_on(web.pictures(&[80649547941822, 77671041616570], false)).unwrap();
+        assert!(found[&80649547941822].is_some());
+        assert_eq!(found[&77671041616570], None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub struct CatalogItem {
     pub price_status: Option<String>,
     pub collectible_item_id: Option<String>,
     pub is_off_sale: Option<bool>,
+    pub sale_location_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +26,10 @@ pub fn catalog_free(item: &CatalogItem) -> bool {
         && item.price_status.as_deref() == Some("Free")
         && item.is_off_sale != Some(true)
         && item.collectible_item_id.is_some()
+        && item
+            .sale_location_type
+            .as_deref()
+            .is_none_or(|place| place.starts_with("Shop"))
 }
 
 pub fn market_free(item: &MarketItem) -> bool {
@@ -42,13 +47,14 @@ mod tests {
     #[test]
     fn only_free_on_sale_collectibles_count() {
         assert!(catalog_free(&catalog(
-            r#"{"id":1,"price":0,"priceStatus":"Free","collectibleItemId":"a"}"#
+            r#"{"id":1,"price":0,"priceStatus":"Free","collectibleItemId":"a","saleLocationType":"ShopOnly"}"#
         )));
         for json in [
             r#"{"id":1,"price":5,"priceStatus":"Free","collectibleItemId":"a"}"#,
             r#"{"id":1,"price":0,"priceStatus":"Off Sale","collectibleItemId":"a"}"#,
             r#"{"id":1,"price":0,"priceStatus":"Free","collectibleItemId":"a","isOffSale":true}"#,
             r#"{"id":1,"price":0,"priceStatus":"Free"}"#,
+            r#"{"id":1,"price":0,"priceStatus":"Free","collectibleItemId":"a","saleLocationType":"ExperiencesDevApiOnly"}"#,
             r#"{"id":1,"isOffSale":true}"#,
         ] {
             assert!(!catalog_free(&catalog(json)), "{json}");

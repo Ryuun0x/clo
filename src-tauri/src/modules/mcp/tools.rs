@@ -464,6 +464,8 @@ mod tests {
             is_main: false,
             alias: alias.into(),
             overrides: Default::default(),
+            email: None,
+            two_step: None,
         }
     }
 

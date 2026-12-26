@@ -254,7 +254,7 @@ fn show_tags_with(app: &AppHandle, settings: &Tiling) {
         Some(if a.alias.is_empty() {
             a.name.clone()
         } else {
-            a.alias.clone()
+            format!("{} ({})", a.name, a.alias)
         })
     };
     let mut pids = managed(app, settings).0;
@@ -335,10 +335,13 @@ pub fn on_front(
 }
 
 pub fn on_adopted(app: &AppHandle) {
+    let clients = app.state::<Launcher>().clients();
+    for client in &clients {
+        tiling::adopt(client.pid);
+    }
     if !tiling(&app.state::<Core>()).minimize {
         return;
     }
-    let clients = app.state::<Launcher>().clients();
     std::thread::spawn(move || {
         for client in clients {
             if desktop::foreground_pid() != client.pid {

@@ -5,9 +5,8 @@ use windows_sys::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
-            PostMessageW, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOZORDER, SendMessageTimeoutW, SetWindowPos, SetWindowTextW,
-            ShowWindow, WM_CLOSE, WM_NULL,
+            PostMessageW, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+            SendMessageTimeoutW, SetWindowTextW, ShowWindow, WM_CLOSE, WM_NULL,
         },
     },
     core::BOOL,
@@ -80,24 +79,6 @@ pub fn restore(pid: u32) -> bool {
     let windows = answering(pid);
     for hwnd in &windows {
         unsafe { ShowWindow(*hwnd, SW_SHOWNOACTIVATE) };
-    }
-    !windows.is_empty()
-}
-
-pub fn resize(pid: u32, (width, height): (i32, i32)) -> bool {
-    let windows = answering(pid);
-    for hwnd in &windows {
-        unsafe {
-            SetWindowPos(
-                *hwnd,
-                ptr::null_mut(),
-                0,
-                0,
-                width,
-                height,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
     }
     !windows.is_empty()
 }

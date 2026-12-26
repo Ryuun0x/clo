@@ -5,8 +5,8 @@ mod shell;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use modules::{
-    accounts, alerts, bridge, checker, desktop, farms, history, launcher, mcp, performance,
-    proxies, relauncher, warmer, watcher,
+    accounts, alerts, bridge, checker, dashboard, desktop, farms, history, launcher, mcp,
+    performance, proxies, relauncher, sync, warmer, watcher,
 };
 
 const MIGRATIONS: &[&str] = &[
@@ -19,6 +19,10 @@ const MIGRATIONS: &[&str] = &[
     accounts::ACCOUNTS_ALIAS_V1,
     history::HISTORY_V1,
     accounts::ACCOUNTS_ORDER_V1,
+    dashboard::DASHBOARD_V1,
+    dashboard::DASHBOARD_V2,
+    accounts::ACCOUNTS_EMAIL_V1,
+    dashboard::DASHBOARD_V3,
 ];
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -32,12 +36,15 @@ pub fn run() {
             desktop::start(app.state::<app_core::Core>().bus.clone());
             accounts::start(app.handle());
             history::start(app.handle())?;
+            dashboard::start(app.handle())?;
             launcher::start(app.handle())?;
             relauncher::start(app.handle());
             performance::start(app.handle());
             bridge::start(app.handle());
             alerts::start(app.handle());
             farms::start(app.handle());
+            sync::start(app.handle());
+            app.manage(warmer::play::Play::default());
             launcher::adopt(app.handle());
             watcher::start(app.handle())?;
             mcp::start(app.handle());
@@ -62,7 +69,16 @@ pub fn run() {
             history::history_last,
             history::history_sessions,
             accounts::accounts_browse,
-            accounts::accounts_copy_cookie,
+            accounts::accounts_presence,
+            accounts::accounts_email,
+            accounts::accounts_add_email,
+            accounts::accounts_two_step,
+            accounts::accounts_friends,
+            accounts::accounts_befriend,
+            accounts::accounts_copy_cookies,
+            accounts::accounts_agreements,
+            accounts::accounts_agree,
+            accounts::agreement_open,
             accounts::security_get,
             accounts::security_set,
             launcher::stopping_get,
@@ -75,6 +91,16 @@ pub fn run() {
             performance::clients_usage,
             warmer::warmer_look,
             warmer::warmer_apply,
+            warmer::warmer_stop,
+            warmer::warmer_continue,
+            warmer::warmer_forget,
+            warmer::warmer_status,
+            warmer::warmer_pictures,
+            warmer::warmer_figure,
+            warmer::play::warmer_play,
+            warmer::play::warmer_play_mix,
+            warmer::play::warmer_play_stop,
+            warmer::play::warmer_play_status,
             accounts::accounts_sign_in,
             accounts::accounts_import_ram,
             proxies::proxies_list,
@@ -82,6 +108,12 @@ pub fn run() {
             proxies::proxies_remove,
             proxies::proxies_test,
             bridge::bridge_status,
+            dashboard::dashboard_overview,
+            dashboard::dashboard_account,
+            dashboard::dashboard_inventory,
+            dashboard::dashboard_gains,
+            dashboard::dashboard_pulls,
+            dashboard::dashboard_pictures,
             launcher::launcher_launch,
             launcher::launcher_launch_servers,
             launcher::games::servers_list,
@@ -116,6 +148,9 @@ pub fn run() {
             history::history_drops,
             launcher::launcher_muted,
             watcher::watcher_status,
+            sync::sync_get,
+            sync::sync_set,
+            sync::sync_switch,
             relauncher::relauncher_status,
             performance::performance_get,
             performance::performance_set,
@@ -127,7 +162,10 @@ pub fn run() {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
-        RunEvent::Exit => app.state::<launcher::Launcher>().lift_cpu_caps(),
+        RunEvent::Exit => {
+            let launcher = app.state::<launcher::Launcher>();
+            launcher.lift_cpu_caps();
+        }
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Focused(_) | WindowEvent::Resized(_),

@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let selected = $state(new Set<number>());
+</script>
+
 <script lang="ts">
   import { ask } from "../../ui/ask.svelte";
   import { Globe, Plus, PlugZap, Trash2, CheckCheck, X } from "@lucide/svelte";
@@ -6,7 +10,6 @@
 
   let text = $state("");
   let notice = $state("");
-  let selected = $state(new Set<number>());
 
   const users = (id: number) => accounts.filter((a) => a.proxyId === id).length;
 

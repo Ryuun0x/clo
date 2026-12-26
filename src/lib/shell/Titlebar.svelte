@@ -6,6 +6,7 @@
   import { cancelLaunches, launcher } from "../modules/launcher/store.svelte";
   import { bridge } from "../modules/bridge/store.svelte";
   import { retrying } from "../modules/relauncher/store.svelte";
+  import { switchSync, sync } from "../modules/sync/store.svelte";
   import Logo from "../ui/Logo.svelte";
   import { accounts, labelOf } from "../modules/accounts/store.svelte";
   import PrivacyButton from "../ui/PrivacyButton.svelte";
@@ -103,6 +104,9 @@
 
   <div class="right" data-tauri-drag-region>
     <div class="chips">
+      {#if sync.on}
+        <button class="chip cancel" title="Turn off Click Sync" onclick={() => switchSync(false)}><X size={11} /> Sync is on</button>
+      {/if}
       {#if launcher.waiting.length + retrying()}
         <button class="chip cancel" title="Cancel every waiting launch and retry" onclick={() => cancelLaunches()}><X size={11} /> Cancel all {launcher.waiting.length + retrying()}</button>
       {/if}

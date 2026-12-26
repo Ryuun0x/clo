@@ -18,6 +18,7 @@
   import { watchFarms } from "../lib/modules/farms/store.svelte";
   import { watchProxies } from "../lib/modules/proxies/store.svelte";
   import { watchBridge } from "../lib/modules/bridge/store.svelte";
+  import { watchSync } from "../lib/modules/sync/store.svelte";
 
   let { children } = $props();
 
@@ -27,7 +28,7 @@
 
   onMount(() => {
     applyPrivacy();
-    const stops = [watchAccounts(), watchLauncher(), watchClients(), watchRelauncher(), watchProxies(), watchBridge(), watchGames(), watchHistory(), watchFarms(), watchLinks()];
+    const stops = [watchAccounts(), watchLauncher(), watchClients(), watchRelauncher(), watchProxies(), watchBridge(), watchGames(), watchHistory(), watchFarms(), watchLinks(), watchSync()];
     return () => stops.forEach((s) => s.then((f) => f()));
   });
 </script>

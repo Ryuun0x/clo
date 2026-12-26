@@ -1,4 +1,4 @@
-use std::{mem, ptr, sync::Mutex};
+use std::{mem, ptr, sync::Mutex, thread::sleep, time::Duration};
 
 use serde::Serialize;
 use windows_sys::{
@@ -158,7 +158,122 @@ static SHRUNK: Mutex<Vec<(usize, Size, Size)>> = Mutex::new(Vec::new());
 
 static HOMES: Mutex<Vec<(usize, Area)>> = Mutex::new(Vec::new());
 
-const TINY_MAX: Size = (640, 480);
+const TINY_MAX: Size = (800, 620);
+
+#[derive(Clone, Copy)]
+enum Back {
+    Size(Size),
+    At(Area),
+}
+
+static PARKED: Mutex<Vec<(usize, Back)>> = Mutex::new(Vec::new());
+
+const UNFOLDED: Duration = Duration::from_millis(60);
+
+fn parked(hwnd: Hwnd) -> Option<Back> {
+    let parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    parked
+        .iter()
+        .find(|(h, _)| *h == hwnd as usize)
+        .map(|(_, back)| *back)
+}
+
+fn park(hwnd: Hwnd, back: Option<Back>) {
+    let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    parked.retain(|(h, _)| *h != hwnd as usize && unsafe { IsWindow(*h as Hwnd) } != 0);
+    parked.extend(back.map(|back| (hwnd as usize, back)));
+}
+
+fn placement(hwnd: Hwnd) -> Option<WINDOWPLACEMENT> {
+    let mut wp: WINDOWPLACEMENT = unsafe { mem::zeroed() };
+    wp.length = mem::size_of::<WINDOWPLACEMENT>() as u32;
+    (unsafe { GetWindowPlacement(hwnd, &mut wp) } != 0).then_some(wp)
+}
+
+fn park_at_own_size(hwnd: Hwnd) {
+    if parked(hwnd).is_none()
+        && let Some(wp) = placement(hwnd)
+    {
+        park(hwnd, Some(Back::Size(dims(wp.rcNormalPosition))));
+    }
+}
+
+pub(super) fn on_minimized(hwnd: Hwnd) -> bool {
+    let known = home(hwnd).is_some();
+    if known {
+        park_at_own_size(hwnd);
+    }
+    known
+}
+
+pub fn adopt(pid: u32) {
+    for hwnd in windows_of(pid) {
+        if unsafe { IsIconic(hwnd) } != 0 {
+            park_at_own_size(hwnd);
+        }
+    }
+    note_home(pid);
+}
+
+pub fn park_home(pid: u32) {
+    for hwnd in windows_of(pid) {
+        if unsafe { IsIconic(hwnd) } != 0
+            && let Some(at) = home(hwnd)
+        {
+            park(hwnd, Some(Back::At(at)));
+        }
+    }
+}
+
+pub(super) fn is_parked(hwnd: Hwnd) -> bool {
+    parked(hwnd).is_some()
+}
+
+pub(super) fn on_restored(hwnd: Hwnd) {
+    sleep(UNFOLDED);
+    let Some(back) = parked(hwnd) else { return };
+    if unsafe { IsIconic(hwnd) } != 0 || !answers(hwnd) {
+        return;
+    }
+    if unsafe { IsZoomed(hwnd) } == 0 {
+        match back {
+            Back::At(at) => place_window(hwnd, at, false, workspace_offset(&monitors())),
+            Back::Size(size) => set_size(hwnd, size),
+        }
+    }
+    park(hwnd, None);
+}
+
+fn set_size(hwnd: Hwnd, size: Size) {
+    let Some(now) = outer(hwnd) else { return };
+    if dims(now) == size {
+        return;
+    }
+    free_size(
+        hwnd,
+        RECT {
+            right: now.left + size.0,
+            bottom: now.top + size.1,
+            ..now
+        },
+    );
+    remember(hwnd, Some((size, dims(now))));
+}
+
+pub fn shrink_to(pid: u32, (width, height): Size) -> bool {
+    let windows = answering(pid);
+    for hwnd in &windows {
+        if let Some(now) = seen(*hwnd) {
+            let at = Area {
+                width,
+                height,
+                ..now
+            };
+            place_window(*hwnd, at, false, workspace_offset(&monitors()));
+        }
+    }
+    !windows.is_empty()
+}
 
 fn set_style(hwnd: Hwnd, style: u32) {
     unsafe {
@@ -434,11 +549,9 @@ fn place_window(hwnd: Hwnd, at: Area, restore: bool, workspace_offset: (i32, i32
         return;
     }
     let pad = invisible_border(hwnd);
-    let mut wp: WINDOWPLACEMENT = unsafe { mem::zeroed() };
-    wp.length = mem::size_of::<WINDOWPLACEMENT>() as u32;
-    if unsafe { GetWindowPlacement(hwnd, &mut wp) } == 0 {
+    let Some(mut wp) = placement(hwnd) else {
         return;
-    }
+    };
     let minimized = unsafe { IsIconic(hwnd) } != 0;
     wp.flags = 0;
     wp.showCmd = if minimized && !restore {
@@ -454,8 +567,11 @@ fn place_window(hwnd: Hwnd, at: Area, restore: bool, workspace_offset: (i32, i32
         bottom: at.y - dy + at.height + pad.bottom,
     };
     unsafe { SetWindowPlacement(hwnd, &wp) };
-    if unsafe { IsIconic(hwnd) } != 0 {
-        return;
+    if minimized {
+        park(hwnd, Some(Back::At(at)));
+        if !restore {
+            return;
+        }
     }
     let want = RECT {
         left: at.x - pad.left,
@@ -586,23 +702,83 @@ mod tests {
 
     #[test]
     #[ignore = "opens a test window for a moment"]
-    fn small_tiles_keep_their_title_bar() {
-        use std::sync::mpsc;
+    fn a_small_window_comes_back_small_after_minimizing() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, MoveWindow, SW_MINIMIZE, SW_RESTORE,
+        };
+        crate::modules::desktop::start(crate::app_core::Bus::default());
+        let hwnd = stubborn_window(816, 638);
+        let pid = std::process::id();
+        let wait = || sleep(Duration::from_millis(500));
+        wait();
+        let fold = || {
+            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            wait();
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+            let raw = outer(hwnd).map(dims).unwrap();
+            wait();
+            (raw, seen(hwnd))
+        };
+        let at = Area {
+            x: 40,
+            y: 40,
+            width: 512,
+            height: 348,
+        };
+        place(pid, at, true, workspace_offset(&monitors()));
+        let placed = seen(hwnd);
+        let (raw, first) = fold();
+        let (_, second) = fold();
+        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+        wait();
+        let elsewhere = Area { x: 90, y: 60, ..at };
+        place(pid, elsewhere, false, workspace_offset(&monitors()));
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        wait();
+        let arranged = seen(hwnd);
+        unsafe { MoveWindow(hwnd, 60, 60, 1000, 700, 1) };
+        let (_, kept_big) = fold();
+        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+        wait();
+        park_home(pid);
+        unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        wait();
+        let went_home = seen(hwnd);
+        unsafe { DestroyWindow(hwnd) };
+        println!(
+            "raw {raw:?} first {first:?} second {second:?} arranged {arranged:?} big {kept_big:?} home {went_home:?}"
+        );
+        assert_eq!(placed, Some(at));
+        assert_eq!(raw, (816, 638), "the window did not grow by itself");
+        assert_eq!((first, second), (Some(at), Some(at)));
+        assert_eq!(arranged, Some(elsewhere));
+        assert!(kept_big.unwrap().width > 900);
+        assert_eq!(went_home, Some(elsewhere));
+    }
+
+    fn stubborn_window(min_width: i32, min_height: i32) -> Hwnd {
+        use std::sync::{
+            atomic::{AtomicI32, Ordering},
+            mpsc,
+        };
         use windows_sys::Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-                MINMAXINFO, MSG, RegisterClassW, WM_GETMINMAXINFO, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-                WS_VISIBLE,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MINMAXINFO, MSG,
+                RegisterClassW, WM_GETMINMAXINFO, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         };
+
+        static MIN: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+        MIN[0].store(min_width, Ordering::Relaxed);
+        MIN[1].store(min_height, Ordering::Relaxed);
 
         unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if m == WM_GETMINMAXINFO {
                 let info = unsafe { &mut *(l as *mut MINMAXINFO) };
-                info.ptMinTrackSize.x = 336;
-                info.ptMinTrackSize.y = 279;
+                info.ptMinTrackSize.x = MIN[0].load(Ordering::Relaxed);
+                info.ptMinTrackSize.y = MIN[1].load(Ordering::Relaxed);
                 return 0;
             }
             unsafe { DefWindowProcW(h, m, w, l) }
@@ -639,7 +815,14 @@ mod tests {
                 DispatchMessageW(&msg);
             }
         });
-        let hwnd = rx.recv().unwrap() as HWND;
+        rx.recv().unwrap() as HWND
+    }
+
+    #[test]
+    #[ignore = "opens a test window for a moment"]
+    fn small_tiles_keep_their_title_bar() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        let hwnd = stubborn_window(336, 279);
         let pid = std::process::id();
         place(
             pid,

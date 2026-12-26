@@ -45,7 +45,7 @@
       label="Name Roblox windows"
       options={[
         { value: "off", label: "Off" },
-        { value: "alias", label: "Alias" },
+        { value: "alias", label: "Username (alias)" },
         { value: "displayName", label: "Display name" },
         { value: "username", label: "Username" },
       ]}

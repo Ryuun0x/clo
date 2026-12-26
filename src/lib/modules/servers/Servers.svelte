@@ -1,3 +1,15 @@
+<script module lang="ts">
+  type Server = { id: string; maxPlayers: number; playing: number; fps: number | null; ping: number | null };
+  type Mode = "picked" | "best" | "spread";
+  let servers = $state<Server[]>([]);
+  let cursor = $state<string | null>(null);
+  let loadedFor = $state<number | null>(null);
+  let mostFirst = $state(true);
+  let chosen = $state<string | null>(null);
+  let mode = $state<Mode>("best");
+  let picked = $state(new Set<number>());
+</script>
+
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { Server as ServerIcon, RefreshCw, Rocket } from "@lucide/svelte";
@@ -6,18 +18,9 @@
   import { accounts, labelOf } from "../accounts/store.svelte";
   import { segPill } from "../../ui/segPill";
 
-  type Server = { id: string; maxPlayers: number; playing: number; fps: number | null; ping: number | null };
   type Page = { servers: Server[]; nextPageCursor: string | null };
-  type Mode = "picked" | "best" | "spread";
 
-  let servers = $state<Server[]>([]);
-  let cursor = $state<string | null>(null);
-  let loadedFor = $state<number | null>(null);
-  let mostFirst = $state(true);
   let loading = $state(false);
-  let chosen = $state<string | null>(null);
-  let mode = $state<Mode>("best");
-  let picked = $state(new Set<number>());
   let notice = $state("");
 
   const place = $derived.by(() => {

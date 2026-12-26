@@ -1,10 +1,10 @@
 <script lang="ts">
   import { privacy } from "../../ui/privacy.svelte";
-  import { Plus, LayoutGrid, Pencil, Play, Sprout, X } from "@lucide/svelte";
+  import { Plus, LayoutGrid, Maximize2, Minimize2, Pencil, Play, Sprout, X } from "@lucide/svelte";
   import { goto } from "$app/navigation";
   import { accounts, labelOf, labelOfUser, type Account } from "../accounts/store.svelte";
   import { ago, history, lasted, placeName } from "../accounts/history.svelte";
-  import { arrangeWindows, cancelLaunches, launcher } from "../launcher/store.svelte";
+  import { arrangeWindows, cancelLaunches, launcher, showWindows } from "../launcher/store.svelte";
   import { retrying } from "../relauncher/store.svelte";
   import { stateOf } from "../watcher/state";
   import Toggle from "../settings/Toggle.svelte";
@@ -76,6 +76,8 @@
     <h1>{headline}</h1>
     <p aria-live="polite">{notice || summary}</p>
   </div>
+  <button class="btn-ghost tall" disabled={launcher.running.length === 0} onclick={() => act(showWindows(false))}><Minimize2 size={14} /> Minimize all</button>
+  <button class="btn-ghost tall" disabled={launcher.running.length === 0} onclick={() => act(showWindows(true))}><Maximize2 size={14} /> Restore all</button>
   <button class="btn-ghost tall" disabled={launcher.running.length === 0} onclick={() => act(arrangeWindows())}><LayoutGrid size={14} /> Arrange windows</button>
   <button class="btn-light" disabled={accounts.length === 0} onclick={() => (editing = fresh())}><Plus size={14} /> New farm</button>
 </header>
@@ -109,7 +111,7 @@
             <div class="seats">
               {#each s.people as { a, st } (a.id)}
                 <button class={["seat", st.tone]} title={privacy.on ? st.text : `${labelOf(a)}: ${st.text}`} aria-label={`${labelOf(a)}: ${st.text}`} onclick={() => goto(`/accounts?open=${a.id}`)}>
-                  {#if a.avatarUrl}<img class="secret" src={a.avatarUrl} alt="" />{:else}<span class="secret">{labelOf(a).slice(-3)}</span>{/if}
+                  {#if a.avatarUrl}<img class="secret" src={a.avatarUrl} alt="" />{:else}<span class="secret">{a.name.slice(-3)}</span>{/if}
                   <i></i>
                 </button>
               {/each}

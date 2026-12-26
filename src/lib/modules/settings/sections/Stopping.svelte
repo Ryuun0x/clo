@@ -1,28 +1,12 @@
 <script lang="ts">
-  import { Keyboard, X } from "@lucide/svelte";
+  import { X } from "@lucide/svelte";
+  import Hotkey from "../Hotkey.svelte";
   import Row from "../Row.svelte";
   import Num from "../Num.svelte";
   import { settings, saveLaunch, saveStopping, type Launch, type Stopping } from "../store.svelte";
 
   const stopping = $derived(settings.stopping as Stopping);
   const launch = $derived(settings.launch as Launch);
-  let listening = $state(false);
-
-  const MODS = ["Control", "Shift", "Alt", "Meta"];
-
-  function capture(e: KeyboardEvent) {
-    e.preventDefault();
-    if (e.key === "Escape") {
-      listening = false;
-      return;
-    }
-    if (MODS.includes(e.key)) return;
-    const key = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.key;
-    const parts = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean);
-    listening = false;
-    saveStopping({ panicHotkey: parts.join("+") });
-  }
-
   const local = (ms: number | null) => {
     if (!ms) return "";
     const d = new Date(ms);
@@ -35,9 +19,7 @@
 <h2>Stopping</h2>
 <div class="card">
   <Row title="Panic hotkey" text="Closes every client Clo launched, from anywhere in Windows." status={stopping.panicHotkey ? `Set to ${stopping.panicHotkey}` : ""}>
-    <button class={["btn-ghost hotkey", { listening }]} onclick={() => (listening = true)} onkeydown={(e) => listening && capture(e)} onblur={() => (listening = false)}>
-      <Keyboard size={13} /> {listening ? "Press keys..." : (stopping.panicHotkey ?? "Click to set")}
-    </button>
+    <Hotkey value={stopping.panicHotkey} onpick={(panicHotkey) => saveStopping({ panicHotkey })} />
     {#if stopping.panicHotkey}
       <button class="btn-ghost icon" aria-label="Clear panic hotkey" onclick={() => saveStopping({ panicHotkey: null })}><X size={13} /></button>
     {/if}
@@ -60,17 +42,6 @@
 </div>
 
 <style>
-  .hotkey {
-    min-width: 130px;
-    justify-content: center;
-    font-family: ui-monospace, Consolas, monospace;
-  }
-
-  .listening {
-    color: var(--text);
-    border-color: var(--accent, rgba(255, 255, 255, 0.3));
-  }
-
   .time {
     height: 34px;
     padding: 0 10px;

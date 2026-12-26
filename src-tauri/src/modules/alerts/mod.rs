@@ -148,7 +148,11 @@ fn line(alerts: &Alerts, event: &Event, name: impl Fn(i64) -> String) -> Option<
         Event::AccountChecked { user_id, state, .. }
             if alerts.signed_out && matches!(state, CookieState::Invalid | CookieState::Banned) =>
         {
-            Some(format!("🔑 **{}** needs to sign in again", name(*user_id)))
+            Some(if *state == CookieState::Banned {
+                format!("⛔ **{}** was moderated by Roblox", name(*user_id))
+            } else {
+                format!("🔑 **{}** needs to sign in again", name(*user_id))
+            })
         }
         Event::Logged {
             module,

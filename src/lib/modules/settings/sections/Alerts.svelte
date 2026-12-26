@@ -33,7 +33,7 @@
 </script>
 
 <h2>Alerts</h2>
-<p class="intro">Clo posts to your own Discord channel. Messages include account names or aliases.</p>
+<p class="intro">Clo posts to your own Discord channel. Messages include account names and aliases.</p>
 {#if alerts}
   <div class="card">
     <Row title="Discord webhook" text={alerts.connected ? "Connected. The link is encrypted on this PC." : "In Discord: channel settings, Integrations, Webhooks, Copy Webhook URL."}>

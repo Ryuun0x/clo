@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::app_core::Report;
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -19,6 +21,7 @@ pub enum In {
         #[serde(default)]
         low: Option<f32>,
     },
+    Report(Report),
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -69,6 +72,13 @@ mod tests {
                 low: Some(31.0)
             }
         );
+        let In::Report(report) = serde_json::from_str::<In>(
+            r#"{"type":"report","title":"Game","stats":[{"key":"gems","label":"Gems","value":5,"earns":true}],"pulls":[]}"#,
+        )
+        .unwrap() else {
+            panic!("not a report");
+        };
+        assert!(report.groups.is_none() && report.stats[0].earns);
         assert!(serde_json::from_str::<In>(r#"{"type":"run","code":"x"}"#).is_err());
     }
 

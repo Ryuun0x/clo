@@ -4,7 +4,7 @@
   import Row from "../settings/Row.svelte";
   import Choice from "../settings/Choice.svelte";
   import { setAlias, setOverrides, overrideCount, labelOf, type Account, type Overrides } from "./store.svelte";
-  import { ago, history, lasted, lastOnline, placeName, sessionsOf, type Session } from "./history.svelte";
+  import { ago, history, isOnline, lasted, lastOnline, placeName, sessionsOf, type Session } from "./history.svelte";
 
   let { account, onclose }: { account: Account; onclose: () => void } = $props();
 
@@ -83,7 +83,7 @@
     {#if account.avatarUrl}<img class="secret" src={account.avatarUrl} alt="" />{:else}<div class="face"></div>{/if}
     <div class="who">
       <h2 class="secret">{labelOf(account)}</h2>
-      <span class="secret">@{account.name} · {account.userId}</span>
+      <span class="secret">{account.displayName} · {account.userId}</span>
     </div>
     <button class="btn-ghost icon" aria-label="Close" onclick={() => dialog.close()}><X size={15} /></button>
   </header>
@@ -91,14 +91,14 @@
 
   <section>
     <h3><Tag size={13} /> Alias</h3>
-    <input class="field" maxlength="32" placeholder={account.name} aria-label="Alias" value={account.alias} onchange={alias} />
-    <p class="hint">Shown instead of the username across Clo.</p>
+    <input class="field" maxlength="32" placeholder="No alias" aria-label="Alias" value={account.alias} onchange={alias} />
+    <p class="hint">Shown in brackets after the username.</p>
   </section>
 
   <section>
     <h3><Clock size={13} /> Last online</h3>
     <div class="facts">
-      <strong class={{ on: history.last[account.userId]?.online }}>{lastOnline(account.userId)}</strong>
+      <strong class={{ on: isOnline(account.userId) }}>{lastOnline(account.userId)}</strong>
       {#if sessions.length}<span>{lasted(week)} online in the last 7 days</span>{/if}
     </div>
     {#if sessions.length}

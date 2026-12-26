@@ -1,3 +1,4 @@
+mod anti_afk;
 mod fflags;
 mod game_settings;
 mod governor;
@@ -27,10 +28,11 @@ pub(crate) const CPU_LIMITS: [u32; 4] = [50, 25, 10, 5];
 const MSAA: [u32; 4] = [0, 1, 2, 4];
 const MEMORY_MB: std::ops::RangeInclusive<u32> = 500..=16000;
 const PC_MEMORY: std::ops::RangeInclusive<u32> = 50..=98;
+const LAUNCH_NEEDS: u64 = 6 << 30;
 const PC_MEMORY_EVERY: Duration = Duration::from_secs(15);
 const PC_MEMORY_PAUSE: Duration = Duration::from_secs(60);
-const TRIM_LOOK: Duration = Duration::from_secs(30);
-const TRIMS_AT_ONCE: usize = 3;
+const TRIM_LOOK: Duration = Duration::from_secs(10);
+const FARM_ANTI_AFK: u32 = 9;
 const WINDOW_TRIES: u32 = 10;
 const WINDOW_GAP: Duration = Duration::from_secs(2);
 const MB: u64 = 1024 * 1024;
@@ -245,11 +247,29 @@ fn account_flags(core: &Core, id: i64) -> String {
         .unwrap_or_default()
 }
 
+fn is_farm(perf: &Perf) -> bool {
+    perf.farm || perf.preset == Preset::Farm
+}
+
+fn anti_afk(own: Option<u32>, farm: bool) -> Option<u32> {
+    if farm {
+        Some(own.map_or(FARM_ANTI_AFK, |m| m.min(FARM_ANTI_AFK)))
+    } else {
+        own
+    }
+}
+
+fn anti_afk_min(core: &Core) -> Option<u32> {
+    anti_afk(
+        relauncher::recovery(core).anti_afk_min,
+        is_farm(&saved(core)),
+    )
+}
+
 pub fn hub_settings(core: &Core, user_id: Option<i64>, place_id: Option<i64>) -> HubSettings {
     let perf = load(core);
-    let recovery = relauncher::recovery(core);
     let measure = perf.frame_timing || perf.tuner.mode != TunerMode::Off;
-    let anti_afk_min = recovery.anti_afk_min;
+    let anti_afk_min = anti_afk_min(core);
     if !user_id.is_some_and(|u| accounts::limited_users(&core.store).contains(&u)) {
         return HubSettings {
             render3d: true,
@@ -277,6 +297,14 @@ fn roblox_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Roblox")
 }
 
+fn has_own_flags(exe: &Path) -> bool {
+    exe.components().any(|c| {
+        ["Fishstrap", "Bloxstrap"]
+            .iter()
+            .any(|app| c.as_os_str().eq_ignore_ascii_case(app))
+    })
+}
+
 pub fn before_launch(core: &Core, exe: &Path, account_id: i64, user_id: i64, full_quality: bool) {
     let perf = with_overrides(load(core), &overrides::of_user(&core.store, user_id));
     let written = if full_quality {
@@ -294,7 +322,11 @@ pub fn before_launch(core: &Core, exe: &Path, account_id: i64, user_id: i64, ful
     let mut flags = if full_quality {
         fflags::Flags::new()
     } else {
-        let mut f = fflags::lighter(&perf.lighter);
+        let mut f = if has_own_flags(exe) {
+            fflags::Flags::new()
+        } else {
+            fflags::lighter(&perf.lighter)
+        };
         f.extend(fflags::parse(&perf.custom_flags).unwrap_or_default());
         f
     };
@@ -364,10 +396,7 @@ struct Tracked {
     own: Overrides,
     loading: bool,
     throttled: bool,
-    since: Instant,
-    sample: Option<u64>,
-    last_trim: Option<Instant>,
-    growth: governor::Growth,
+    trimmer: governor::Trimmer,
 }
 
 #[derive(Default)]
@@ -378,6 +407,8 @@ struct Governor {
     tuner: governor::Tuner,
     last_close: Option<Instant>,
     behind_logged: Option<Instant>,
+    trims: u32,
+    reported: Option<Instant>,
 }
 
 impl Governor {
@@ -453,48 +484,45 @@ impl Governor {
             .memory_alert(pid, limit.map(|mb| u64::from(mb) * MB));
     }
 
-    fn trim_due(&mut self, core: &Core, perf: &Perf) {
+    fn trim_next(&mut self, core: &Core) {
         let front = desktop::foreground_pid();
-        let (mut count, mut before, mut after) = (0, 0, 0);
-        for (pid, t) in self.clients.iter_mut().filter(|(_, t)| !t.protected) {
-            if *pid == front {
-                t.sample = None;
-                t.growth.forget();
-                continue;
-            }
-            if count == TRIMS_AT_ONCE {
-                break;
-            }
-            let Some(now) = process::working_set_mb(*pid) else {
+        let now = Instant::now();
+        let mut trimming = true;
+        let mut reserved = Vec::new();
+        for (pid, t) in &mut self.clients {
+            let Some(memory) = process::memory_of(*pid) else {
                 continue;
             };
-            let previous = t.sample.replace(now);
-            let due = t.growth.trim_due(
-                t.since.elapsed(),
-                t.last_trim.map(|at| at.elapsed()),
-                previous,
-                now,
-            );
-            if !perf.smart_trim || !due || process::trim(*pid).is_err() {
+            reserved.push(memory.reserved);
+            if t.protected || t.loading || *pid == front {
+                t.trimmer.pause();
                 continue;
             }
-            let left = process::working_set_mb(*pid).unwrap_or(now);
-            t.sample = Some(left);
-            t.last_trim = Some(Instant::now());
-            count += 1;
-            before += now;
-            after += left;
+            if trimming && t.trimmer.due(now, memory.own_ram) {
+                trimming = false;
+                if process::trim(*pid).is_ok() {
+                    t.trimmer.trimmed(now);
+                    self.trims += 1;
+                } else {
+                    t.trimmer.failed(now);
+                }
+            }
         }
-        if count > 0 {
-            core.bus.log(
-                MODULE,
-                Level::Info,
-                format!(
-                    "trimmed {count} alt{}: {before} MB to {after} MB",
-                    if count == 1 { "" } else { "s" }
-                ),
-            );
+        if self.reported.get_or_insert(now).elapsed() < governor::TRIM_EVERY {
+            return;
         }
+        self.reported = Some(now);
+        core.bus.log(
+            MODULE,
+            Level::Info,
+            format!(
+                "Memory: {} clients reserve {} MB, the largest {} MB; {} trims in 15 min",
+                reserved.len(),
+                reserved.iter().sum::<u64>(),
+                reserved.iter().max().unwrap_or(&0),
+                std::mem::take(&mut self.trims),
+            ),
+        );
     }
 
     fn check_pc_memory(&mut self, app: &AppHandle, perf: &Perf) {
@@ -531,6 +559,10 @@ pub fn is_running(exe: &str) -> bool {
     !process::pids_named(exe).is_empty()
 }
 
+pub fn short_of_memory() -> bool {
+    process::free_memory().is_some_and(|free| free < LAUNCH_NEEDS)
+}
+
 pub fn roblox_pids() -> Vec<u32> {
     process::pids_named("RobloxPlayerBeta.exe")
 }
@@ -544,7 +576,7 @@ fn shape_window(perf: &Perf, pids: Vec<u32>, tiled: bool) {
         for pid in pids {
             for _ in 0..WINDOW_TRIES {
                 if desktop::window::has_window(pid) {
-                    desktop::window::resize(pid, desktop::window::TINY);
+                    desktop::tiling::shrink_to(pid, desktop::window::TINY);
                     break;
                 }
                 tokio::time::sleep(WINDOW_GAP).await;
@@ -554,6 +586,7 @@ fn shape_window(perf: &Perf, pids: Vec<u32>, tiled: bool) {
 }
 
 pub fn start(app: &AppHandle) {
+    anti_afk::start(app.clone());
     let app = app.clone();
     let mut events = app.state::<Core>().bus.subscribe();
     tauri::async_runtime::spawn(async move {
@@ -573,7 +606,7 @@ pub fn start(app: &AppHandle) {
                     Ok(Event::ClientLaunched { user_id, pid, .. }) => {
                         let protected = accounts::full_quality_users(&core.store).contains(&user_id);
                         gov.order.push(pid);
-                        gov.clients.insert(pid, Tracked { user_id, protected, own: overrides::of_user(&core.store, user_id), loading: true, throttled: false, since: Instant::now(), sample: None, last_trim: None, growth: governor::Growth::default() });
+                        gov.clients.insert(pid, Tracked { user_id, protected, own: overrides::of_user(&core.store, user_id), loading: !app.state::<Launcher>().in_game(pid), throttled: false, trimmer: governor::Trimmer::default() });
                         gov.arm_memory(&app, &perf, pid);
                         gov.replan(&app, &perf);
                     }
@@ -658,7 +691,7 @@ pub fn start(app: &AppHandle) {
                 },
                 () = sleep_until(trim_look), if trimming => {
                     trim_look = Instant::now() + TRIM_LOOK;
-                    gov.trim_due(&core, &perf);
+                    gov.trim_next(&core);
                 }
                 () = sleep_until(pc_check), if watching_pc => {
                     pc_check = Instant::now() + PC_MEMORY_EVERY;
@@ -758,6 +791,15 @@ mod tests {
     }
 
     #[test]
+    fn farm_keeps_clients_awake_unless_the_user_wants_it_sooner() {
+        assert_eq!(anti_afk(None, false), None);
+        assert_eq!(anti_afk(Some(15), false), Some(15));
+        assert_eq!(anti_afk(None, true), Some(FARM_ANTI_AFK));
+        assert_eq!(anti_afk(Some(15), true), Some(FARM_ANTI_AFK));
+        assert_eq!(anti_afk(Some(5), true), Some(5));
+    }
+
+    #[test]
     fn presets_override_and_keep_lower_values() {
         let mut perf = Perf::default();
         assert_eq!(tuned(perf.clone()), perf);
@@ -774,6 +816,7 @@ mod tests {
         assert_eq!(farm.priority, Priority::Idle);
         assert_eq!(farm.adaptive.cpu_limit, Some(25));
         assert!(farm.hide_3d && farm.fair_cpu_cap && farm.lighter.texture == Some(0));
+        assert!(farm.smart_trim);
         assert!(validate(&farm).is_ok());
         let old = Perf {
             farm: true,

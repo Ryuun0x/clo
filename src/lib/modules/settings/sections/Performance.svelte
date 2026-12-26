@@ -13,8 +13,8 @@
   const preset = $derived<Preset>(perf.farm ? "farm" : perf.preset);
   const presets: { value: Preset; label: string; text: string }[] = [
     { value: "custom", label: "Custom", text: "Uses exactly the settings below." },
-    { value: "balanced", label: "Balanced", text: "30 FPS, lowest graphics, low textures, a 50% CPU limit in the background, memory trimming. Alts stay playable." },
-    { value: "farm", label: "Farm", text: "10 FPS, lowest graphics and textures, no grass, Hide 3D, tiny windows, a fair CPU share and a 25% limit in the background, memory trimming. For AFK farming." },
+    { value: "balanced", label: "Balanced", text: "30 FPS, lowest graphics, low textures, a 50% CPU limit in the background and a trim every 15 minutes. Alts stay playable." },
+    { value: "farm", label: "Farm", text: "10 FPS, lowest graphics and textures, no grass, Hide 3D, tiny windows, a fair CPU share and a 25% limit in the background, a trim every 15 minutes and Anti-AFK every 9. For AFK farming." },
   ];
   const lighter = $derived(perf.lighter);
   const fpsCaps = [null, 5, 10, 15, 20, 30, 60, 144, 240].map((v) => ({ value: v, label: v === null ? "Off" : String(v) }));
@@ -130,7 +130,7 @@
   <Row title="Lowest graphics" text="Saves a lot of GPU and CPU with many clients." more="Sets Roblox's graphics quality to its lowest level before each launch. Your own setting is put back when a MAIN or Full quality account launches.">
     <Toggle label="Lowest graphics" checked={perf.lowestGraphics} onchange={(on) => savePerf({ lowestGraphics: on })} />
   </Row>
-  <Row open={lighter.enabled} title="Lighter rendering" text="Turns on the graphics flags below. Uses much less GPU memory." more="Written to Roblox's ClientAppSettings.json just before each alt starts, on top of any flags you already have. Roblox only accepts flags on its allowed list.">
+  <Row open={lighter.enabled} title="Lighter rendering" text="Turns on the graphics flags below. Uses much less GPU memory." more="Written to Roblox's ClientAppSettings.json just before each alt starts, on top of any flags you already have. Skipped when Fishstrap or Bloxstrap manages the flags. Roblox only accepts flags on its allowed list.">
     <Toggle label="Lighter rendering" checked={lighter.enabled} onchange={(on) => setLighter({ enabled: on })} />
     {#snippet sub()}
       {#if lighter.enabled}
@@ -231,10 +231,10 @@
       {/if}
     {/snippet}
   </Row>
-  <Row title="Fair CPU cap" text="Each alt's cap shrinks as more run." more="The alts share 90% of the CPU evenly, so your PC keeps some for itself. Works together with the Tuner.">
+  <Row title="Fair CPU cap" text="Each alt's cap shrinks as more run." more="The alts share 75% of the CPU evenly, so your PC keeps some for itself. Works together with the Tuner.">
     <Toggle label="Fair CPU cap" checked={perf.fairCpuCap} onchange={(on) => savePerf({ fairCpuCap: on })} />
   </Row>
-  <Row title="Load shield" text="Other alts slow down while one loads." more="While an alt is still joining, the others are capped at 25% of the CPU so it loads faster.">
+  <Row title="Load shield" text="Other alts slow down while one loads." more="While an alt is still joining, the others get half their usual CPU share so it loads faster.">
     <Toggle label="Load shield" checked={perf.loadShield} onchange={(on) => savePerf({ loadShield: on })} />
   </Row>
   <Row title="Spread clients over CPU cores" text="Gives each alt its own group of cores.">
@@ -249,8 +249,8 @@
   <Row title="Background alts give way" text="Alts that aren't in front get low memory, GPU and disk priority." more="Windows takes their memory first only when RAM runs short, and the window in front gets the GPU and disk first. An alt gets normal priority back when you click on it.">
     <Toggle label="Background alts give way" checked={perf.giveWay} onchange={(on) => savePerf({ giveWay: on })} />
   </Row>
-  <Row title="Trim alt memory" text="Trims a background alt once it settles after launch, then every 15 minutes." more="Moves memory the alt isn't using out of RAM. Each round is logged with the size before and after.">
-    <Toggle label="Trim alt memory" checked={perf.smartTrim} onchange={(on) => savePerf({ smartTrim: on })} />
+  <Row title="Trim background alts" text="Hands back RAM each alt isn't using, every 15 minutes, or sooner if it grows." more="One alt at a time, starting 2 minutes after it joins. No fixed limit, so an alt takes back what it needs. The window in front is left alone.">
+    <Toggle label="Trim background alts" checked={perf.smartTrim} onchange={(on) => savePerf({ smartTrim: on })} />
   </Row>
   <Row title="Throttle on high memory" text="Slows an alt down past this size.">
     <Num label="Throttle on high memory" unit="MB" optional fallback={2500} min={500} max={16000} value={perf.throttleMb} onchange={(v) => savePerf({ throttleMb: v })} />

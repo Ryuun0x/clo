@@ -5,6 +5,8 @@
   import { target } from "./store.svelte";
   import { games, searchGames, isFavorite, setFavorite, type Game } from "./games.svelte";
 
+  let { onpick }: { onpick?: (game: Game) => void } = $props();
+
   let query = $state("");
   let results = $state<Game[]>([]);
   let searching = $state(false);
@@ -18,7 +20,7 @@
   let looked = 0;
 
   $effect(() => {
-    const place = Number(target.placeId.trim());
+    const place = onpick ? 0 : Number(target.placeId.trim());
     if (!Number.isInteger(place) || place <= 0) {
       stats = null;
       return;
@@ -65,12 +67,13 @@
   }
 
   function pick(game: Game) {
+    query = "";
+    results = [];
+    if (onpick) return onpick(game);
     target.placeId = String(game.placeId);
     target.game = { placeId: game.placeId, name: game.name, icon: game.icon };
     target.jobId = "";
     target.vip = "";
-    query = "";
-    results = [];
   }
 
   function clear() {
@@ -106,8 +109,8 @@
 {/snippet}
 
 <div class="picker">
-  <span class="label">Game</span>
-  {#if picked}
+  {#if !onpick}<span class="label">Game</span>{/if}
+  {#if picked && !onpick}
     <div class="chosen pop">
       {#if picked.icon}<img src={picked.icon} alt="" />{:else}<span class="noicon"></span>{/if}
       <span class="name"><strong>{picked.name}</strong><small>{picked.placeId}</small></span>

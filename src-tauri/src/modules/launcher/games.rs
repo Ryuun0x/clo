@@ -10,6 +10,8 @@ const RECENT: &str = "games.recent";
 const KEEP_RECENT: usize = 12;
 const MAX_RESULTS: usize = 12;
 const MAX_FAVORITES: usize = 50;
+const PER_GENRE: usize = 7;
+const CHART_SIZE: usize = 100;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -24,6 +26,8 @@ pub struct Game {
     pub favorites: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub likes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -143,6 +147,74 @@ pub async fn servers_list(
     })
 }
 
+#[derive(Deserialize)]
+struct Charts {
+    sorts: Vec<Chart>,
+}
+
+#[derive(Deserialize)]
+struct Chart {
+    #[serde(default)]
+    games: Vec<Charted>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Charted {
+    universe_id: i64,
+    root_place_id: i64,
+    name: String,
+    player_count: Option<i64>,
+    #[serde(default)]
+    is_sponsored: bool,
+    content_maturity: Option<String>,
+    #[serde(rename = "genreL1")]
+    genre: Option<String>,
+}
+
+fn varied(charts: Charts) -> Vec<Game> {
+    let mut found: Vec<Charted> = charts
+        .sorts
+        .into_iter()
+        .flat_map(|s| s.games)
+        .filter(|g| !g.is_sponsored && g.root_place_id > 0)
+        .filter(|g| matches!(g.content_maturity.as_deref(), Some("minimal" | "mild")))
+        .collect();
+    found.sort_by_key(|g| std::cmp::Reverse(g.player_count));
+    let mut games: Vec<Game> = Vec::new();
+    for g in found {
+        let Some(genre) = g.genre.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let same = games
+            .iter()
+            .filter(|x| x.genre.as_ref() == Some(&genre))
+            .count();
+        if same < PER_GENRE
+            && games.len() < CHART_SIZE
+            && games.iter().all(|x| x.universe_id != g.universe_id)
+        {
+            games.push(Game {
+                place_id: g.root_place_id,
+                universe_id: g.universe_id,
+                name: g.name,
+                players: g.player_count,
+                genre: Some(genre),
+                ..Game::default()
+            });
+        }
+    }
+    games
+}
+
+pub async fn popular(web: &RobloxWeb) -> Result<Vec<Game>, String> {
+    let url = "https://apis.roblox.com/explore-api/v1/get-sorts?sessionId=clo&device=computer&country=all";
+    let charts = web.get(url, None).await.map_err(|e| e.to_string())?;
+    let mut games = varied(charts);
+    add_icons(web, &mut games).await;
+    Ok(games)
+}
+
 fn encode(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
@@ -203,6 +275,7 @@ async fn lookup(web: &RobloxWeb, place_id: i64) -> Result<Game, String> {
         icon: None,
         players: details.playing,
         favorites: details.favorited_count,
+        genre: None,
         likes: web
             .get::<List<Votes>>(
                 &format!("https://games.roblox.com/v1/games/votes?universeIds={universe}"),
@@ -337,6 +410,32 @@ pub fn remember(app: &AppHandle, place_id: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_charts_become_a_mix_without_adverts_or_mature_games() {
+        let charts = serde_json::from_str(
+            r#"{"sorts":[{"games":[
+            {"universeId":1,"rootPlaceId":11,"name":"small","playerCount":5,"contentMaturity":"minimal","genreL1":"RPG"},
+            {"universeId":2,"rootPlaceId":12,"name":"big","playerCount":9,"contentMaturity":"mild","genreL1":"Puzzle"},
+            {"universeId":3,"rootPlaceId":13,"name":"mature","playerCount":9,"contentMaturity":"moderate","genreL1":"RPG"},
+            {"universeId":4,"rootPlaceId":14,"name":"advert","isSponsored":true,"contentMaturity":"mild","genreL1":"RPG"}]},
+            {"games":[{"universeId":1,"rootPlaceId":11,"name":"small","playerCount":5,"contentMaturity":"minimal","genreL1":"RPG"}]},
+            {}]}"#,
+        )
+        .unwrap();
+        let places: Vec<i64> = varied(charts).iter().map(|g| g.place_id).collect();
+        assert_eq!(places, [12, 11]);
+    }
+
+    #[test]
+    #[ignore = "calls Roblox"]
+    fn finds_popular_games_of_many_kinds() {
+        let games = tauri::async_runtime::block_on(popular(&RobloxWeb::new().unwrap())).unwrap();
+        let kinds: std::collections::HashSet<_> = games.iter().map(|g| g.genre.clone()).collect();
+        println!("{} games, {kinds:?}", games.len());
+        assert!(kinds.len() >= 8);
+        assert!(games.iter().all(|g| g.icon.is_some()));
+    }
 
     #[test]
     fn reads_a_server_page() {

@@ -1,4 +1,5 @@
 mod events;
+mod report;
 mod roblox_web;
 mod secrets;
 mod store;
@@ -9,7 +10,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
 pub use events::{Bus, CookieState, Event, Level};
-pub use roblox_web::{AuthUser, RobloxWeb, WebError};
+pub use report::{Group, Item, Report, Stat};
+pub use roblox_web::{AuthUser, Presence, RobloxWeb, WebError};
 #[cfg(test)]
 pub use secrets::protect_with;
 pub use secrets::{Secret, protect, unprotect, unprotect_with};

@@ -58,6 +58,11 @@ export async function arrangeWindows() {
   return parts.join(". ") + ".";
 }
 
+export async function showWindows(show: boolean) {
+  const n = await invoke<number>("windows_show", { show });
+  return n ? `${show ? "Restored" : "Minimized"} ${n} Roblox window${n === 1 ? "" : "s"}.` : "No Roblox windows to change.";
+}
+
 export const closeClients = (ids: number[]) => invoke<number>("launcher_close", { ids });
 
 export function describe(r: LaunchSummary) {

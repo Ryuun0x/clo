@@ -1,8 +1,13 @@
+<script module lang="ts">
+  let only = $state<"all" | "trouble">("all");
+</script>
+
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { AppWindow, Volume2, VolumeX, X } from "@lucide/svelte";
   import { segPill } from "../../ui/segPill";
   import { accounts, labelOf } from "../accounts/store.svelte";
+  import { markOf } from "../accounts/marks.svelte";
   import { lasted, placeName } from "../accounts/history.svelte";
   import { hubOf, loadHubs } from "../bridge/store.svelte";
   import { closeClients, launcher } from "../launcher/store.svelte";
@@ -16,7 +21,6 @@
   let now = $state(Date.now());
   let muted = $state<number[]>([]);
   let notice = $state("");
-  let only = $state<"all" | "trouble">("all");
 
   async function refresh() {
     now = Date.now();
@@ -91,7 +95,7 @@
       <tbody>
         {#each shown as { a, quiet, st, u, hub, at } (a.id)}
           <tr>
-            <td><strong class="secret">{labelOf(a)}</strong><small>{at?.state === "inGame" && at.placeId ? placeName(at.placeId) : ""}</small></td>
+            <td class="name" style:--mark={markOf(a)}><strong class="secret">{labelOf(a)}</strong><small>{at?.state === "inGame" && at.placeId ? placeName(at.placeId) : ""}</small></td>
             <td class={["state", st.tone]} title={st.text}><i></i>{st.text}</td>
             <td class="n">{u?.memoryMb != null ? `${u.memoryMb} MB` : ""}</td>
             <td class="n">{u?.cpu != null ? `${u.cpu.toFixed(1)}%` : ""}</td>
@@ -130,6 +134,11 @@
     height: 48px;
     padding: 0 8px;
     border-top: 1px solid var(--line);
+  }
+
+  .name {
+    padding-left: 12px;
+    background: linear-gradient(var(--mark, transparent) 0 0) left / 3px 100% no-repeat;
   }
 
   .n {

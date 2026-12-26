@@ -32,6 +32,7 @@ const WINDOW_TRIES: u32 = 10;
 const WINDOW_GAP: Duration = Duration::from_secs(2);
 const MAX_ARGS: usize = 12;
 const OPEN: &str = "clients.open";
+const MEMORY_WAIT: Duration = Duration::from_secs(5);
 const RATE_LIMIT_WAITS: [u64; 3] = [60, 120, 180];
 const JOIN_WAIT: Duration = Duration::from_secs(90);
 const MISSES_TO_STOP: u32 = 3;
@@ -413,6 +414,9 @@ fn on_event(app: &AppHandle, event: Event) {
             launcher.update_sign_in_lock(&core.bus, launch_settings(&core).protect_sign_in);
         }
         Event::WindowMoved { pid } => arrange::on_moved(app, pid),
+        Event::WindowMinimized { pid } if arrange::tiling(&core).shrink_away => {
+            desktop::tiling::park_home(pid)
+        }
         Event::ForegroundChanged {
             pid,
             left,
@@ -457,7 +461,7 @@ fn name_windows(app: &AppHandle, user_id: i64) {
         .filter(|(_, c)| c.user_id == user_id)
         .map(|(pid, c)| {
             let title = match mode {
-                NameWindows::Alias if !alias.is_empty() => alias.clone(),
+                NameWindows::Alias if !alias.is_empty() => format!("{} ({alias})", c.name),
                 NameWindows::DisplayName if !c.display_name.is_empty() => c.display_name.clone(),
                 _ => c.name.clone(),
             };
@@ -662,6 +666,21 @@ impl Launcher {
                 let left = at.saturating_duration_since(Instant::now());
                 tokio::time::sleep(left.min(Duration::from_secs(1))).await;
             }
+            let mut told = false;
+            while crate::modules::performance::short_of_memory() {
+                if !self.is_waiting(account.id) {
+                    return Err(STOPPED.into());
+                }
+                if !told {
+                    core.bus.log(
+                        MODULE,
+                        Level::Warn,
+                        "Not enough free memory for another client. Close one to go on",
+                    );
+                    told = true;
+                }
+                tokio::time::sleep(MEMORY_WAIT).await;
+            }
             let mut events = core.bus.subscribe();
             let tracker = self
                 .launch_one(core, account, target, &mut pace.last)
@@ -717,7 +736,7 @@ impl Launcher {
             }
             match (web.auth_ticket(&cookie).await, waits.next()) {
                 (Ok(ticket), _) => break ticket,
-                (Err(WebError::RateLimited), Some(secs)) => {
+                (Err(WebError::RateLimited(_)), Some(secs)) => {
                     core.bus.log(
                         MODULE,
                         Level::Warn,
@@ -891,6 +910,10 @@ impl Launcher {
 
     pub fn cpu_cap(&self, pid: u32, percent: Option<u32>) -> std::io::Result<()> {
         self.job.cpu_cap(pid, percent)
+    }
+
+    pub fn in_game(&self, pid: u32) -> bool {
+        lock(&self.clients).get(&pid).is_some_and(|c| c.joined)
     }
 
     pub fn memory_alert(&self, pid: u32, bytes: Option<u64>) -> std::io::Result<()> {

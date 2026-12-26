@@ -56,6 +56,7 @@ pub struct Shared {
 }
 
 const FIRST_BEAT: u32 = 5;
+const LONGEST: usize = 512 * 1024;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -114,6 +115,9 @@ async fn handle(
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => continue,
                 };
+                if text.len() > LONGEST {
+                    break;
+                }
                 let said = serde_json::from_str::<In>(&text);
                 if matches!(said, Ok(In::Beat { .. })) {
                     patience = shared.stall;
@@ -165,6 +169,15 @@ async fn handle(
                     Ok(In::Beat { .. }) => {
                         if let Some(hub) = lock(&shared.hubs).get_mut(&id) {
                             hub.beats += 1;
+                        }
+                    }
+                    Ok(In::Report(report)) => {
+                        if let Some(user_id) = user {
+                            shared.bus.publish(Event::AccountReported {
+                                user_id,
+                                place_id: place,
+                                report: Arc::new(report),
+                            });
                         }
                     }
                     Err(_) => {}
@@ -335,6 +348,21 @@ mod tests {
                 next_event(&mut events).await,
                 Event::HubResumed { user_id: 7 }
             ));
+
+            ws.send(Message::text(
+                r#"{"type":"report","title":"Game","stats":[],"groups":[]}"#,
+            ))
+            .await
+            .unwrap();
+            let Event::AccountReported {
+                user_id: 7,
+                place_id: Some(42),
+                report,
+            } = next_event(&mut events).await
+            else {
+                panic!("the report was not passed on");
+            };
+            assert_eq!(report.title, "Game");
 
             full_everywhere.store(true, Ordering::Relaxed);
             changed_tx.send(1).unwrap();

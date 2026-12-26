@@ -1,72 +1,59 @@
+<script module lang="ts">
+  const SAMPLES = [
+    { id: 607785314, name: "Shirt", when: "Always" },
+    { id: 398633812, name: "Pants", when: "Always" },
+    { id: 7193405096, name: "Hair", when: "Always" },
+    { id: 417457461, name: "Hat", when: "Sometimes" },
+    { id: 376527500, name: "Face", when: "Sometimes" },
+    { id: 0, name: "Back", when: "If owned" },
+  ];
+</script>
+
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
-  import { onDestroy } from "svelte";
-  import { Check, CircleAlert, Search, Shirt } from "@lucide/svelte";
-  import { accounts, labelOf } from "../accounts/store.svelte";
+  import { onMount } from "svelte";
+  import { Copy, Dices, Gift, History, Play as Go, Search, Shirt, Tag, User } from "@lucide/svelte";
+  import { aliasGroups } from "../accounts/marks";
+  import { ago, history } from "../accounts/history.svelte";
+  import Picker from "../accounts/Picker.svelte";
+  import { accounts, type Account } from "../accounts/store.svelte";
+  import { segPill } from "../../ui/segPill";
+  import ItemTile from "./ItemTile.svelte";
+  import Play from "./Play.svelte";
+  import Progress from "./Progress.svelte";
+  import { carryOn, dress, forget, leftOf, picture, preview, warm, watch } from "./warmRun.svelte";
 
-  type Look = { userId: number; name: string; avatarType: string; items: string[] };
-  type Warmed = { name: string; ok: boolean; worn: number; gotFree: number; skipped: string[]; error: string | null };
-
-  let source = $state("");
-  let look = $state<Look | null>(null);
   let looking = $state(false);
-  let getFree = $state(true);
-  let picked = $state(new Set<number>());
-  let busy = $state(false);
-  let done = $state(0);
-  let results = $state<Warmed[]>([]);
-  let notice = $state("");
 
   const ready = $derived(accounts.filter((a) => a.cookie === "valid"));
+  const chosen = $derived(ready.filter((a) => warm.picked.includes(a.id) && !skipped(a)));
+  const count = $derived(chosen.length);
+  const left = $derived(warm.last && !warm.running ? leftOf(warm.last) : []);
 
-  const unlisten = listen<{ type: string }>("core://event", (e) => {
-    if (e.payload.type === "accountWarmed") done += 1;
+  onMount(() => {
+    watch();
   });
-  onDestroy(() => unlisten.then((u) => u()));
 
-  async function preview(e?: SubmitEvent) {
+  const day = (ms: number) => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const worn = (a: Account) => (warm.dressed[a.userId] ? `Dressed ${ago(warm.dressed[a.userId] / 1000, history.now)}` : "");
+  const skipped = (a: Account) => (warm.skip ? worn(a) : "");
+  const note = (a: Account) => (!warm.skip && worn(a) ? { text: worn(a) } : undefined);
+
+  $effect(() => {
+    if (warm.random) for (const s of SAMPLES) if (s.id) picture(s.id);
+  });
+
+  async function look(e?: SubmitEvent) {
     e?.preventDefault();
-    if (!source.trim()) return;
+    if (!warm.source.trim()) return;
     looking = true;
-    notice = "";
-    try {
-      look = await invoke<Look>("warmer_look", { source });
-    } catch (err) {
-      look = null;
-      notice = String(err);
-    } finally {
-      looking = false;
-    }
+    await preview(warm.source);
+    looking = false;
   }
 
   function useAccount(e: Event & { currentTarget: HTMLSelectElement }) {
-    source = e.currentTarget.value;
+    warm.source = e.currentTarget.value;
     e.currentTarget.value = "";
-    preview();
-  }
-
-  function toggle(id: number) {
-    const next = new Set(picked);
-    if (!next.delete(id)) next.add(id);
-    picked = next;
-  }
-
-  async function dress() {
-    if (!look) return;
-    busy = true;
-    done = 0;
-    results = [];
-    notice = "";
-    try {
-      results = await invoke<Warmed[]>("warmer_apply", { sourceUserId: look.userId, ids: [...picked], getFree });
-      const ok = results.filter((r) => r.ok).length;
-      notice = `Dressed ${ok} of ${results.length} account${results.length === 1 ? "" : "s"} as ${look.name}`;
-    } catch (err) {
-      notice = String(err);
-    } finally {
-      busy = false;
-    }
+    look();
   }
 </script>
 
@@ -74,112 +61,168 @@
   <div class="icon-tile"><Shirt size={20} /></div>
   <div class="title">
     <h1>Account Warmer</h1>
-    <p>{notice || "Dress your accounts in one look, so fresh accounts don't all look new"}</p>
+    <p>{warm.notice || "Give your accounts outfits and let them play some games"}</p>
+  </div>
+  <div class="seg" role="group" aria-label="What to do" {@attach segPill}>
+    <button class={{ active: warm.tab === "outfits" }} aria-pressed={warm.tab === "outfits"} onclick={() => (warm.tab = "outfits")}>Outfits</button>
+    <button class={{ active: warm.tab === "play" }} aria-pressed={warm.tab === "play"} onclick={() => (warm.tab = "play")}>Play games</button>
   </div>
 </section>
 
-<section class="grid">
-  <div class="card look">
-    <h2 class="card-title">1 · The look</h2>
-    <form class="find" onsubmit={preview}>
-      <input class="field" placeholder="Roblox username or user id" bind:value={source} />
-      <button class="btn-light" disabled={looking || !source.trim()}><Search size={14} /> {looking ? "Looking..." : "Preview"}</button>
-    </form>
-    {#if accounts.length}
-      <select class="field" onchange={useAccount} aria-label="Copy one of your accounts">
-        <option value="" hidden>or copy one of your accounts...</option>
-        {#each accounts as a (a.id)}<option value={String(a.userId)}>{labelOf(a)}</option>{/each}
-      </select>
-    {/if}
-
-    {#if look}
-      <div class="preview pop">
-        <div class="who">
-          <strong>{look.name}</strong>
-          <span>{look.avatarType} · {look.items.length} item{look.items.length === 1 ? "" : "s"} · body colors and scales</span>
-        </div>
-        <div class="chips">
-          {#each look.items as item, i (i)}<span>{item}</span>{/each}
-        </div>
-      </div>
-    {:else}
-      <p class="hint">Any public avatar works. Its avatar type, body colors, body scales and worn items are copied.</p>
-    {/if}
-  </div>
-
-  <div class="card targets">
-    <div class="list-head">
-      <h2 class="card-title">2 · Who wears it</h2>
-      <div class="tools">
-        <button class="btn-ghost" onclick={() => (picked = new Set(ready.map((a) => a.id)))}>All</button>
-        <button class="btn-ghost" onclick={() => (picked = new Set())}>Clear</button>
-      </div>
-    </div>
-    {#if ready.length === 0}
-      <p class="hint">Accounts with a valid cookie show up here.</p>
-    {:else}
-      <ul class="stagger">
-        {#each ready as a, i (a.id)}
-          <li style="--i: {i}">
-            <label>
-              <input type="checkbox" checked={picked.has(a.id)} onchange={() => toggle(a.id)} />
-              <span class="secret">{labelOf(a)}</span>
-              <small class="secret">{a.displayName}</small>
-            </label>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    <label class="free">
+{#if warm.tab === "play"}
+  <Play />
+{:else}
+  {#if left.length && warm.last}
+    <section class="card resume pop">
+      <History size={18} />
       <div>
-        <strong>Get free items they don't own</strong>
-        <span>Only items priced at 0 Robux. Robux is never spent.</span>
+        <strong>{left.length} account{left.length === 1 ? " is" : "s are"} not finished</strong>
+        <span>{warm.last.source ? `The look of ${warm.last.source.name}` : "Random outfits"}, started {day(warm.last.started)}. Accounts that are done stay as they are.</span>
       </div>
-      <input type="checkbox" role="switch" class="switch" bind:checked={getFree} />
-    </label>
-    <button class="btn-light go" disabled={!look || picked.size === 0 || busy} onclick={dress}>
-      <Shirt size={14} />
-      {busy ? `Dressing ${Math.min(done + 1, picked.size)} of ${picked.size}...` : `Dress ${picked.size} account${picked.size === 1 ? "" : "s"}`}
-    </button>
-  </div>
-</section>
+      <button class="btn-ghost tall" onclick={forget}>Dismiss</button>
+      <button class="btn-light" onclick={carryOn}><Go size={13} /> Continue</button>
+    </section>
+  {/if}
+  <Progress />
+  <section class="grid">
+    <div class="card col">
+      <div class="head">
+        <h2 class="card-title">1 · The look</h2>
+        <div class="seg small" role="group" aria-label="Kind of look" {@attach segPill}>
+          <button class={{ active: !warm.random }} disabled={warm.running} aria-pressed={!warm.random} onclick={() => (warm.random = false)}><Copy size={13} /> Copy</button>
+          <button class={{ active: warm.random }} disabled={warm.running} aria-pressed={warm.random} onclick={() => (warm.random = true)}><Dices size={13} /> Random</button>
+        </div>
+      </div>
 
-{#if results.length}
-  <section class="card results">
-    <h2 class="card-title">Results</h2>
-    <ul class="stagger">
-      {#each results as r, i (i)}
-        <li style="--i: {i}" class={{ bad: !r.ok }}>
-          {#if r.ok}<Check size={14} />{:else}<CircleAlert size={14} />{/if}
-          <strong>{r.name}</strong>
-          {#if r.ok}
-            <span>wearing {r.worn}{r.gotFree ? `, got ${r.gotFree} free` : ""}{r.skipped.length ? ` · not owned: ${r.skipped.join(", ")}` : ""}</span>
+      {#if warm.random}
+        <ul class="tiles three">
+          {#each SAMPLES as s (s.name)}<ItemTile id={s.id} name={s.name} tag={s.when} />{/each}
+        </ul>
+        <p class="hint">Every account gets its own mix. Body and colors stay. Press Dress again for a new one.</p>
+      {:else}
+        <form class="find" onsubmit={look}>
+          <input class="field" placeholder="Roblox username or user id" aria-label="Roblox username or user id" bind:value={warm.source} />
+          <button class="btn-light" aria-label="Preview" disabled={looking || !warm.source.trim()}><Search size={14} /></button>
+        </form>
+        {#if accounts.length}
+          <select class="field" onchange={useAccount} aria-label="Copy one of your accounts">
+            <option value="" hidden>or copy one of your accounts...</option>
+            {#each aliasGroups(accounts) as g (g.key)}
+              <optgroup label={g.name}>
+                {#each g.accounts as a (a.id)}<option value={String(a.userId)}>{a.name}</option>{/each}
+              </optgroup>
+            {/each}
+          </select>
+        {/if}
+        <div class="stage">
+          {#if warm.figure}<img class="pop secret" src={warm.figure} alt="" />{:else}<span class="blank"><User size={44} /></span>{/if}
+          {#if warm.look}
+            <strong class="secret">{warm.look.name}</strong>
+            <small>{warm.look.avatarType}, {warm.look.items.length} item{warm.look.items.length === 1 ? "" : "s"}</small>
           {:else}
-            <span>{r.error}</span>
+            <small>{looking ? "Looking" : "Any public avatar works"}</small>
           {/if}
-        </li>
-      {/each}
-    </ul>
+        </div>
+        {#if warm.look?.items.length}
+          <ul class="tiles">
+            {#each warm.look.items as item (item.id)}<ItemTile id={item.id} name={item.name} />{/each}
+          </ul>
+        {/if}
+      {/if}
+
+      <label class="opt">
+        <History size={16} />
+        <div>
+          <strong>Skip dressed accounts</strong>
+          <span>Turn off to give them a new look.</span>
+        </div>
+        <input type="checkbox" role="switch" class="switch" disabled={warm.running} bind:checked={warm.skip} />
+      </label>
+      <label class="opt">
+        <Tag size={16} />
+        <div>
+          <strong>Get missing free items</strong>
+          <span>Only items that cost 0 Robux.</span>
+        </div>
+        <input type="checkbox" role="switch" class="switch" disabled={warm.running} bind:checked={warm.getFree} />
+      </label>
+      <label class="opt">
+        <Gift size={16} />
+        <div>
+          <strong>Claim official gifts</strong>
+          <span>Free hats, accessories and emotes from Roblox.</span>
+        </div>
+        <input type="checkbox" role="switch" class="switch" disabled={warm.running} bind:checked={warm.gifts} />
+      </label>
+    </div>
+
+    <div class="card col">
+      <div class="head">
+        <h2 class="card-title">2 · Who wears it</h2>
+        <button class="btn-light" disabled={(!warm.random && !warm.look) || !count || warm.running} onclick={() => dress(chosen)}>
+          <Shirt size={14} />
+          {warm.running ? "Dressing" : count ? `Dress ${count} account${count === 1 ? "" : "s"}` : "Pick accounts"}
+        </button>
+      </div>
+      <Picker list={ready} bind:picked={warm.picked} disabled={warm.running} blocked={skipped} {note} />
+    </div>
   </section>
 {/if}
 
 <style>
+  .resume {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-color: var(--accent-line);
+    font-size: 13px;
+  }
+
+  .resume > :global(svg) {
+    flex: none;
+    color: var(--accent);
+  }
+
+  .resume div {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .resume span {
+    font-size: 12px;
+    color: var(--faint);
+  }
+
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 360px minmax(0, 1fr);
     gap: 16px;
     align-items: start;
   }
 
-  .look,
-  .targets {
+  .col {
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
 
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 36px;
+  }
+
   .card-title {
     margin: 0;
+  }
+
+  .seg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .find {
@@ -189,6 +232,7 @@
 
   .find .field {
     flex: 1;
+    min-width: 0;
   }
 
   .hint {
@@ -198,119 +242,78 @@
     color: var(--faint);
   }
 
-  .preview {
+  .stage {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    align-items: center;
+    gap: 3px;
     padding: 14px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    background: var(--card-inner);
+    background: radial-gradient(60% 55% at 50% 45%, var(--accent-soft), transparent 75%), var(--card-inner);
   }
 
-  .who {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .who span {
-    font-size: 12px;
+  .stage img,
+  .blank {
+    display: grid;
+    place-items: center;
+    width: 210px;
+    height: 210px;
+    object-fit: contain;
     color: var(--faint);
   }
 
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .stage small {
+    font-size: 11.5px;
+    color: var(--faint);
   }
 
-  .chips span {
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.05);
-    font-size: 11px;
-    color: var(--muted);
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    max-height: 210px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
   }
 
-  .list-head {
+  .tiles.three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    max-height: none;
+  }
+
+  .opt {
     display: flex;
-    justify-content: space-between;
     align-items: center;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+    cursor: pointer;
   }
 
-  .tools {
+  .opt > :global(svg) {
+    flex: none;
+    color: var(--accent);
+  }
+
+  .opt div {
     display: flex;
+    flex: 1;
+    flex-direction: column;
     gap: 2px;
   }
 
-  ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .targets ul {
-    max-height: 280px;
-    overflow-y: auto;
-  }
-
-  .targets li label {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 2px;
-    border-top: 1px solid var(--line);
-    cursor: pointer;
-  }
-
-  .targets li small {
-    margin-left: auto;
+  .opt span {
     font-size: 11px;
     color: var(--faint);
   }
 
-  .free {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 12px 0 2px;
-    border-top: 1px solid var(--line);
-    cursor: pointer;
-  }
-
-  .free div {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .free span {
-    font-size: 11px;
-    color: var(--faint);
-  }
-
-  .go {
-    align-self: flex-end;
-  }
-
-  .results ul li {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 0;
-    border-top: 1px solid var(--line);
-    font-size: 13px;
-  }
-
-  .results li span {
-    color: var(--muted);
-    font-size: 12px;
-  }
-
-  .results li.bad :global(svg),
-  .results li.bad span {
-    color: var(--bad);
+  @media (max-width: 1080px) {
+    .grid {
+      grid-template-columns: 300px minmax(0, 1fr);
+    }
   }
 </style>

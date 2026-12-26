@@ -1,16 +1,20 @@
 use std::{collections::HashMap, time::Duration};
 
+use tokio::time::Instant;
+
 use super::{Aim, Perf, Priority, TunerMode};
 
-pub const SHIELD_CAP: u32 = 25;
 pub const THROTTLE_CAP: u32 = 5;
-const FAIR_SHARE: u32 = 90;
-const STEADY_MB: u64 = 25;
+const BUDGET: u32 = 75;
+const FLOOR: u32 = 25;
 const FIRST_TRIM: Duration = Duration::from_secs(120);
+pub const TRIM_EVERY: Duration = Duration::from_secs(15 * 60);
 const REBOUND: Duration = Duration::from_secs(60);
-const GROWTH_GAP: Duration = Duration::from_secs(120);
+const SETTLE: Duration = Duration::from_secs(60);
+const TRIM_GAP: Duration = Duration::from_secs(120);
+const TRIM_RETRY: Duration = Duration::from_secs(60);
+const STEADY_MB: u64 = 25;
 const GROWTH_MB: u64 = 150;
-const TRIM_EVERY: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Client {
@@ -31,6 +35,10 @@ pub struct Plan {
     pub give_way: bool,
 }
 
+fn fair_cap(clients: u32, cores: u32) -> u32 {
+    (BUDGET / clients.max(1)).max(FLOOR.div_ceil(cores.max(1)))
+}
+
 fn block_mask(start: u32, len: u32, cores: u32) -> u64 {
     (0..len).fold(0u64, |mask, i| mask | 1u64 << ((start + i) % cores))
 }
@@ -44,7 +52,8 @@ pub fn plan(
 ) -> HashMap<u32, Plan> {
     let cores = cores.clamp(1, 64);
     let alts: Vec<&Client> = clients.iter().filter(|c| !c.protected).collect();
-    let fair_share = (FAIR_SHARE / alts.len().max(1) as u32).max(2);
+    let fair_share = fair_cap(alts.len() as u32, cores);
+    let shield = fair_cap(alts.len() as u32 * 2, cores);
     let block = (cores / alts.len().max(1) as u32).clamp(2.min(cores), cores);
     let mut plans: HashMap<u32, Plan> = clients
         .iter()
@@ -62,7 +71,7 @@ pub fn plan(
                 None => adaptive.then_some(perf.adaptive.cpu_limit).flatten(),
             },
             (perf.fair_cpu_cap && !c.loading && c.cpu_limit.is_none()).then_some(fair_share),
-            shielded.then_some(SHIELD_CAP),
+            shielded.then_some(shield),
             c.throttled.then_some(THROTTLE_CAP),
         ]
         .into_iter()
@@ -87,76 +96,91 @@ pub fn plan(
     plans
 }
 
-#[derive(Debug)]
-pub struct Growth {
-    base: Option<u64>,
-    gap: Duration,
-    grown: bool,
+fn grew(mb: u64, base: u64) -> bool {
+    mb > base + (base / 4).max(GROWTH_MB)
 }
 
-impl Default for Growth {
+fn steady(mb: u64, base: u64) -> bool {
+    mb.abs_diff(base) <= (base / 20).max(STEADY_MB)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Trimmer {
+    next: Option<Instant>,
+    last: Option<Instant>,
+    gap: Duration,
+    regrew: bool,
+    baseline: Option<u64>,
+    settling: Option<(Instant, u64)>,
+}
+
+impl Default for Trimmer {
     fn default() -> Self {
         Self {
-            base: None,
-            gap: GROWTH_GAP,
-            grown: false,
+            next: None,
+            last: None,
+            gap: TRIM_GAP,
+            regrew: false,
+            baseline: None,
+            settling: None,
         }
     }
 }
 
-fn steady(now: u64, before: u64) -> bool {
-    now.abs_diff(before) <= (before / 20).max(STEADY_MB)
-}
-
-impl Growth {
-    pub fn forget(&mut self) {
-        self.base = None;
+impl Trimmer {
+    pub fn pause(&mut self) {
+        self.next = None;
+        self.baseline = None;
+        self.settling = None;
     }
 
-    pub fn trim_due(
-        &mut self,
-        age: Duration,
-        since_trim: Option<Duration>,
-        previous: Option<u64>,
-        now: u64,
-    ) -> bool {
-        let settled = previous.is_some_and(|p| steady(now, p));
-        let Some(since) = since_trim else {
-            return age >= FIRST_TRIM && settled;
-        };
-        if since >= TRIM_EVERY {
-            if !self.grown {
-                self.gap = GROWTH_GAP;
+    pub fn failed(&mut self, now: Instant) {
+        self.next = Some(now + TRIM_RETRY);
+    }
+
+    pub fn trimmed(&mut self, now: Instant) {
+        self.next = Some(now + TRIM_EVERY);
+        self.last = Some(now);
+        self.regrew = false;
+        self.baseline = None;
+        self.settling = None;
+    }
+
+    pub fn due(&mut self, now: Instant, mb: u64) -> bool {
+        let next = *self.next.get_or_insert_with(|| {
+            let settled = now + FIRST_TRIM;
+            self.last.map_or(settled, |t| settled.max(t + TRIM_EVERY))
+        });
+        if now >= next {
+            if !self.regrew {
+                self.gap = TRIM_GAP;
             }
-            self.base = None;
-            self.grown = false;
             return true;
         }
-        if since < REBOUND {
+        let Some(last) = self.last.filter(|t| now >= *t + REBOUND) else {
             return false;
-        }
-        match self.base {
-            Some(base) if now > base + (base / 4).max(GROWTH_MB) => {
-                self.grown = true;
-                if since < self.gap {
-                    return false;
+        };
+        match (self.baseline, self.settling) {
+            (Some(base), _) if grew(mb, base) => {
+                self.regrew = true;
+                if now >= last + self.gap {
+                    self.gap = (self.gap * 2).min(TRIM_EVERY);
+                    return true;
                 }
-                self.gap = (self.gap * 2).min(TRIM_EVERY);
-                self.base = None;
-                self.grown = false;
-                true
             }
-            Some(base) => {
-                if now < base && !steady(now, base) {
-                    self.base = None;
+            (Some(base), _) if mb < base && !steady(mb, base) => {
+                self.baseline = None;
+                self.settling = None;
+            }
+            (Some(_), _) => {}
+            (None, Some((since, from))) if steady(mb, from) => {
+                if now >= since + SETTLE {
+                    self.baseline = Some(mb);
                 }
-                false
             }
-            None => {
-                self.base = settled.then_some(now);
-                false
-            }
+            _ => self.settling = Some((now, mb)),
         }
+        false
     }
 }
 
@@ -256,11 +280,11 @@ mod tests {
         };
         let plans = plan(&perf, &[main, alt(2), alt(3), alt(4)], 1, 100, 8);
         assert_eq!(plans[&1], Plan::default());
-        assert_eq!(plans[&2].cpu_cap, Some(30));
+        assert_eq!(plans[&2].cpu_cap, Some(25));
         assert!(plans[&2].efficiency);
 
         let front = plan(&perf, &[main, alt(2), alt(3), alt(4)], 2, 100, 8);
-        assert_eq!(front[&2].cpu_cap, Some(30));
+        assert_eq!(front[&2].cpu_cap, Some(25));
         assert!(!front[&2].efficiency);
         perf.fair_cpu_cap = false;
         let front = plan(&perf, &[main, alt(2), alt(3)], 2, 100, 8);
@@ -309,7 +333,7 @@ mod tests {
             ..alt(3)
         };
         let plans = plan(&perf, &[alt(1), loading, throttled], 0, 100, 8);
-        assert_eq!(plans[&1].cpu_cap, Some(SHIELD_CAP));
+        assert_eq!(plans[&1].cpu_cap, Some(12));
         assert_eq!(plans[&2].cpu_cap, None);
         assert_eq!(plans[&3].cpu_cap, Some(THROTTLE_CAP));
     }
@@ -327,7 +351,11 @@ mod tests {
         let wrap = plan(&perf, &[alt(1), alt(2), alt(3)], 0, 100, 4);
         assert_eq!(wrap[&3].affinity, Some(0b0011));
         let squeezed = plan(&perf, &[alt(1), alt(2), alt(3)], 0, 50, 8);
-        assert_eq!(squeezed[&1].cpu_cap, Some(15));
+        assert_eq!(squeezed[&1].cpu_cap, Some(12));
+        assert_eq!(
+            [fair_cap(1, 16), fair_cap(25, 16), fair_cap(50, 16)],
+            [75, 3, 2]
+        );
     }
 
     #[test]
@@ -345,34 +373,44 @@ mod tests {
     }
 
     #[test]
-    fn trims_after_settling_then_every_fifteen_minutes() {
-        let min = |m: u64| Duration::from_secs(m * 60);
-        let due = |age, since, before, now| Growth::default().trim_due(age, since, before, now);
-        assert!(!due(min(1), None, Some(900), 900));
-        assert!(!due(min(3), None, None, 900));
-        assert!(!due(min(3), None, Some(700), 900));
-        assert!(due(min(3), None, Some(880), 900));
-        assert!(due(min(3), None, Some(1500), 1560));
-        assert!(!due(min(30), Some(min(14)), Some(300), 900));
-        assert!(due(min(30), Some(min(15)), Some(300), 900));
+    fn trims_after_settling_then_on_schedule_and_early_when_it_grows() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut t = Trimmer::default();
+        assert!(!t.due(at(0), 900));
+        assert!(!t.due(at(110), 1500));
+        assert!(t.due(at(120), 900));
+        t.trimmed(at(120));
+        assert!(!t.due(at(150), 900));
+        assert!(!t.due(at(200), 400));
+        assert!(!t.due(at(260), 400));
+        assert_eq!(t.baseline, Some(400));
+        assert!(!t.due(at(270), 540));
+        assert!(t.due(at(280), 560));
+        t.trimmed(at(280));
+        assert!(!t.due(at(340), 400));
+        assert!(!t.due(at(400), 400));
+        assert!(!t.due(at(410), 900));
+        assert!(t.due(at(520), 900));
+        t.trimmed(at(520));
+        assert!(!t.due(at(520 + 899), 400));
+        assert!(t.due(at(520 + 900), 400));
+        assert_eq!(t.gap, TRIM_GAP);
     }
 
     #[test]
-    fn growth_trims_early_but_less_often_each_time() {
-        let min = |m: u64| Some(Duration::from_secs(m * 60));
-        let age = Duration::from_secs(3600);
-        let mut g = Growth::default();
-        assert!(!g.trim_due(age, Some(Duration::from_secs(30)), Some(300), 300));
-        assert!(!g.trim_due(age, min(1), Some(200), 400));
-        assert!(!g.trim_due(age, min(2), Some(400), 410));
-        assert!(!g.trim_due(age, min(3), Some(410), 550));
-        assert!(g.trim_due(age, min(4), Some(550), 570));
-        assert!(!g.trim_due(age, min(2), Some(400), 400));
-        assert!(!g.trim_due(age, min(3), Some(400), 600));
-        assert!(g.trim_due(age, min(4), Some(600), 600));
-        assert_eq!(g.gap, Duration::from_secs(8 * 60));
-        assert!(g.trim_due(age, min(15), Some(400), 400));
-        assert_eq!(g.gap, GROWTH_GAP);
+    fn a_client_back_from_the_front_keeps_its_trim_schedule() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut t = Trimmer::default();
+        t.trimmed(at(0));
+        t.pause();
+        assert!(!t.due(at(300), 400));
+        assert!(!t.due(at(890), 400));
+        assert!(t.due(at(900), 400));
+        t.failed(at(900));
+        assert!(!t.due(at(950), 400));
+        assert!(t.due(at(960), 400));
     }
 
     #[test]

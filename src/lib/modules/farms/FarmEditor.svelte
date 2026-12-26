@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import { Trash2, X } from "@lucide/svelte";
   import { accounts, labelOf, launchable } from "../accounts/store.svelte";
+  import { markOf } from "../accounts/marks.svelte";
   import SavedLinks from "../launcher/SavedLinks.svelte";
   import { links as saved, type SavedLink } from "../launcher/links.svelte";
   import { games } from "../launcher/games.svelte";
@@ -139,7 +140,7 @@
     <ul>
       {#each accounts as a (a.id)}
         <li>
-          <label class={{ picked: picked.has(a.id) }}>
+          <label class={{ picked: picked.has(a.id) }} style:--mark={markOf(a)}>
             <input type="checkbox" checked={picked.has(a.id)} onchange={() => flip([a.id])} />
             <span class="secret">{labelOf(a)}</span>
             {#if a.isMain}<small>MAIN</small>{:else if a.cookie === "invalid" || a.cookie === "banned"}<small class="bad">Signed out</small>{/if}
@@ -252,6 +253,7 @@
     border: 1px solid var(--line);
     border-radius: 9px;
     background: var(--card-inner);
+    box-shadow: inset 3px 0 0 var(--mark, transparent);
     font-size: 13px;
     cursor: pointer;
   }

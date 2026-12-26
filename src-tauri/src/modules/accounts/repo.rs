@@ -37,7 +37,10 @@ pub const ACCOUNTS_ORDER_V1: &str =
     UPDATE accounts SET position =
         (SELECT count(*) FROM accounts b WHERE b.name < accounts.name COLLATE NOCASE);";
 
-const COLUMNS: &str = "id, user_id, name, display_name, avatar_url, cookie_state, robux, premium, grp, proxy_id, full_quality, alias, overrides";
+pub const ACCOUNTS_EMAIL_V1: &str = "ALTER TABLE accounts ADD COLUMN email_state TEXT;
+    ALTER TABLE accounts ADD COLUMN two_step INTEGER;";
+
+const COLUMNS: &str = "id, user_id, name, display_name, avatar_url, cookie_state, robux, premium, grp, proxy_id, full_quality, alias, overrides, email_state, two_step";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +59,8 @@ pub struct Account {
     pub is_main: bool,
     pub alias: String,
     pub overrides: Overrides,
+    pub email: Option<String>,
+    pub two_step: Option<bool>,
 }
 
 pub struct Stored {
@@ -75,6 +80,8 @@ pub struct Check {
     pub display_name: Option<String>,
     pub robux: Option<i64>,
     pub premium: Option<bool>,
+    pub email: Option<&'static str>,
+    pub two_step: Option<bool>,
 }
 
 fn account(r: &Row) -> rusqlite::Result<Account> {
@@ -93,6 +100,8 @@ fn account(r: &Row) -> rusqlite::Result<Account> {
         is_main: false,
         alias: r.get(11)?,
         overrides: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
+        email: r.get(13)?,
+        two_step: r.get(14)?,
     })
 }
 
@@ -171,6 +180,8 @@ pub fn record_check(store: &Store, id: i64, check: &Check) -> Result<()> {
                 display_name = coalesce(?4, display_name),
                 robux = coalesce(?5, robux),
                 premium = coalesce(?6, premium),
+                email_state = coalesce(?7, email_state),
+                two_step = coalesce(?8, two_step),
                 checked_at = unixepoch()
              WHERE id = ?1",
             params![
@@ -179,7 +190,9 @@ pub fn record_check(store: &Store, id: i64, check: &Check) -> Result<()> {
                 check.name,
                 check.display_name,
                 check.robux,
-                check.premium
+                check.premium,
+                check.email,
+                check.two_step
             ],
         )?;
         Ok(())
@@ -337,7 +350,7 @@ pub fn id_of_user(store: &Store, user_id: i64) -> Result<Option<i64>> {
 pub fn label_of_user(store: &Store, user_id: i64) -> Result<String> {
     store.with(|c| {
         c.query_row(
-            "SELECT iif(alias = '', name, alias) FROM accounts WHERE user_id = ?1",
+            "SELECT iif(alias = '', name, name || ' (' || alias || ')') FROM accounts WHERE user_id = ?1",
             [user_id],
             |r| r.get(0),
         )
@@ -371,6 +384,7 @@ mod tests {
             ACCOUNTS_QUALITY_V1,
             ACCOUNTS_ALIAS_V1,
             ACCOUNTS_ORDER_V1,
+            ACCOUNTS_EMAIL_V1,
         ])
         .unwrap()
     }
@@ -388,7 +402,7 @@ mod tests {
         assert_eq!(set_overrides(&s, &[a, 999], &own).unwrap(), 1);
         assert_eq!(overrides_of_user(&s, 1).unwrap(), own);
         assert_eq!(overrides_of_user(&s, 2).unwrap(), Overrides::default());
-        assert_eq!(label_of_user(&s, 1).unwrap(), "Tank");
+        assert_eq!(label_of_user(&s, 1).unwrap(), "old (Tank)");
         assert_eq!(label_of_user(&s, 2).unwrap(), "new");
         assert_eq!(id_of_user(&s, 1).unwrap(), Some(a));
         assert_eq!(id_of_user(&s, 9).unwrap(), None);
@@ -503,6 +517,8 @@ mod tests {
             &Check {
                 robux: Some(487),
                 premium: Some(true),
+                email: Some("verified"),
+                two_step: Some(true),
                 ..Check::default()
             },
         )
@@ -519,6 +535,10 @@ mod tests {
         let a = &list(&s).unwrap()[0];
         assert_eq!(a.cookie, CookieState::Invalid);
         assert_eq!((a.robux, a.premium, a.name.as_str()), (487, true, "alpha"));
+        assert_eq!(
+            (a.email.as_deref(), a.two_step),
+            (Some("verified"), Some(true))
+        );
     }
 
     #[test]

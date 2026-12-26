@@ -1,3 +1,17 @@
+<script module lang="ts">
+  type Report = {
+    id: number; userId: number; name: string; displayName: string; avatarUrl: string | null; state: string | null;
+    robux: number | null; premium: boolean | null; created: string | null; spent: number | null; friends: number | null;
+    followers: number | null; rap: number | null; limiteds: number | null; emailVerified: boolean | null; error: string | null;
+  };
+
+  let tab = $state("combined");
+  let reports = $state<Report[]>([]);
+  let checking = $state(false);
+  let notice = $state("");
+  let open = $state<number | null>(null);
+</script>
+
 <script lang="ts">
   import Count from "../../ui/Count.svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -5,11 +19,6 @@
   import { segPill } from "../../ui/segPill";
 
   type Module = "profile" | "economy" | "social" | "inventory" | "security";
-  type Report = {
-    id: number; userId: number; name: string; displayName: string; avatarUrl: string | null; state: string | null;
-    robux: number | null; premium: boolean | null; created: string | null; spent: number | null; friends: number | null;
-    followers: number | null; rap: number | null; limiteds: number | null; emailVerified: boolean | null; error: string | null;
-  };
 
   const all: Module[] = ["profile", "economy", "social", "inventory", "security"];
   const tabs: { id: string; label: string; modules: Module[] }[] = [
@@ -21,11 +30,6 @@
     { id: "security", label: "Security", modules: ["security"] },
   ];
 
-  let tab = $state("combined");
-  let reports = $state<Report[]>([]);
-  let checking = $state(false);
-  let notice = $state("");
-  let open = $state<number | null>(null);
 
   const fmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
   const n = (v: number | null | undefined) => (v == null ? "—" : fmt.format(v));
